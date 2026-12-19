@@ -62,8 +62,8 @@
 **[Vulkan SDK](https://vulkan.lunarg.com) 1.3+** с заданной переменной `VULKAN_SDK`, **Git**.
 
 ```bat
-git clone https://github.com/babasha/OGSR-2.git
-cd OGSR-2
+git clone https://github.com/Tsifrokayf/STALKER-OGSR-Multiplatform.git
+cd STALKER-OGSR-Multiplatform
 Update_Components.cmd
 ```
 
@@ -140,8 +140,8 @@ The goal is to play OGSR-based mods on PC and handhelds at a stable 60 fps.
 **Building on Windows** — Visual Studio 2022 (Desktop C++ + ATL), Vulkan SDK 1.3+ with `VULKAN_SDK` set, Git:
 
 ```bat
-git clone https://github.com/babasha/OGSR-2.git
-cd OGSR-2
+git clone https://github.com/Tsifrokayf/STALKER-OGSR-Multiplatform.git
+cd STALKER-OGSR-Multiplatform
 Update_Components.cmd
 ```
 

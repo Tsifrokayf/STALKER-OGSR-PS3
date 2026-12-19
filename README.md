@@ -15,8 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/babasha"><img src="https://img.shields.io/badge/автор-Egor%20Babushkin%20%40babasha-181717?style=flat-square&logo=github&logoColor=white" alt="Author: Egor Babushkin (@babasha)"></a>
-  <a href="https://boosty.to/babaiiia"><img src="https://img.shields.io/badge/поддержать-Boosty-F15F2C?style=flat-square&logo=boosty&logoColor=white" alt="Support on Boosty"></a>
+  <a href="https://github.com/Tsifrokayf"><img src="https://img.shields.io/badge/автор-Tsifrokayf-181717?style=flat-square&logo=github&logoColor=white" alt="Author: Tsifrokayf"></a>
 </p>
 
 <p align="center">
@@ -101,16 +100,13 @@ docs/               документация по сборке
 Проект не связан с Nintendo, GSC Game World или AMD/NVIDIA. Для игры нужна своя легальная копия
 «S.T.A.L.K.E.R.: Тень Чернобыля»; ресурсы игры в репозитории не распространяются.
 
-### Автор
+### Автор порта
 
-**Егор Бабушкин** — [github.com/babasha](https://github.com/babasha): рендер на Vulkan, порты на Switch, Android и Linux,
-интерфейс на RmlUi, боевой ИИ, звук, апдейтер и всё остальное, что отличает OGSR 2 от OGSR.
-
-Поддержать разработку: [boosty.to/babaiiia](https://boosty.to/babaiiia).
+**Tsifrokayf** — мультиплатформенный порт (Android, macOS Apple Silicon, iOS/iPadOS, Linux, Switch), мобильный лаунчер и менеджер сборок/модов, апскейлеры (FSR/DLSS/XeSS/OptiScaler/Magpie/Qualcomm) + FrameGen, автонастройка графики и исправления. Подробности: [README_MULTIPLATFORM.md](README_MULTIPLATFORM.md).
 
 ### Благодарности
 
-Всем, на чьей работе стоит этот движок: команде [OGSR](https://github.com/OGSR/OGSR-Engine) и её
+Всем, на чьей работе стоит этот движок: [babasha](https://github.com/babasha), [lesad710](https://github.com/lesad710), команде [OGSR](https://github.com/OGSR/OGSR-Engine) и её
 [участникам](https://github.com/OGSR/OGSR-Engine/graphs/contributors), а также
 [Im-dex](https://github.com/Im-dex), [SkyLoader](https://github.com/SkyLoaderr), [Shoker](https://github.com/ShokerStlk),
 [OpenXRay](https://github.com/OpenXRay/xray-16), [vTurbine](https://github.com/vTurbine), [solbjorn](https://github.com/solbjorn),
@@ -152,11 +148,9 @@ Update_Components.cmd
 Then install the manual dependencies listed as comments in `Update_Components.cmd` (RmlUi + freetype, AMD FidelityFX SDK,
 Streamline, meshoptimizer), open `Engine.sln`, pick `Release | x64` and build. Full guide (in Russian): [docs/BUILD_VULKAN.md](docs/BUILD_VULKAN.md).
 
-**Author** — **Egor Babushkin**, [github.com/babasha](https://github.com/babasha): the Vulkan renderer, the Switch, Android
-and Linux ports, the RmlUi interface, combat AI, audio, the updater and everything else that sets OGSR 2 apart from OGSR.
-Support the development on [Boosty](https://boosty.to/babaiiia).
+**Port Author** — **Tsifrokayf**.
 
-**Credits** — everyone whose work this engine stands on: the [OGSR](https://github.com/OGSR/OGSR-Engine) team and
+**Credits** — everyone whose work this engine stands on: [babasha](https://github.com/babasha), [lesad710](https://github.com/lesad710), the [OGSR](https://github.com/OGSR/OGSR-Engine) team and
 [contributors](https://github.com/OGSR/OGSR-Engine/graphs/contributors), [OpenXRay](https://github.com/OpenXRay/xray-16),
 [Anomaly](https://bitbucket.org/anomalymod/xray-monolith), [CoC-Xray](https://github.com/revolucas/CoC-Xray) and the people
 listed in the Russian section, plus the authors of [RmlUi](https://github.com/mikke89/RmlUi), [devkitPro](https://devkitpro.org)

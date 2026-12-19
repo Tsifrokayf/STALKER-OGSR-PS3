@@ -85,6 +85,7 @@ bash scripts/package_android_apk.sh    # 3. Упаковать и подписа
 ## Лицензия и благодарности
 
 - Исходный код движка X-Ray / OGSR распространяется **только для некоммерческого использования** (см. `LICENSE.md`).
-- **OGSR-2 / Vulkan-рендер / базовая Android-поддержка**: Егор Бабушкин ([`babasha/OGSR-2`](https://github.com/babasha/OGSR-2)).
+- **Автор порта**: **Tsifrokayf**.
+- **OGSR-2 / Vulkan-рендер / базовая Android-поддержка**: [`babasha/OGSR-2`](https://github.com/babasha/OGSR-2).
 - **OGSR Engine**: команда [`OGSR/OGSR-Engine`](https://github.com/OGSR/OGSR-Engine).
 - **Идеи мобильного лаунчера, раскладки кнопок и `bcdec`**: [`lesad710/openxray-android`](https://github.com/lesad710/openxray-android), [`Eternal-Entropia`](https://github.com/Eternal-Entropia/openxray-android) и [`iOrange/bcdec`](https://github.com/iOrange/bcdec).

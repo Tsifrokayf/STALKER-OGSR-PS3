@@ -126,6 +126,8 @@ __pycache__/
 /ios_deps/
 /linux_deps/
 /switch_deps/
+/vita_deps/
+/vitasdk/
 /dist/
 /android/ogsr-debug.keystore
 /android/tsifrokayf-ogsr.keystore

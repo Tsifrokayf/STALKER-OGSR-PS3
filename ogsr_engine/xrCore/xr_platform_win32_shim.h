@@ -21,15 +21,18 @@
 #include <dirent.h>  // opendir/readdir/closedir -- POSIX-аналог _findfirst/_findnext
 #include <fnmatch.h> // shell-style glob для _findfirst/_findnext (см. ниже про "*.*")
 #include <sys/stat.h>
-#ifdef __SWITCH__
-#include "xr_platform_nx_mman.h" // Horizon: no <sys/mman.h>; mmap emulated by a copy
+#if defined(__SWITCH__) || defined(__vita__)
+#include "xr_platform_nx_mman.h" // Horizon/Vita: no <sys/mman.h>; mmap emulated by a copy
 #else
 #include <sys/mman.h> // mmap/munmap -- POSIX-аналог MapViewOfFile/UnmapViewOfFile
 #endif
 #include <fcntl.h>    // open/O_RDONLY -- POSIX-аналог CreateFile
 #include <cctype>     // tolower -- _strlwr
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 #include "xr_platform_nx_compat.h" // newlib gaps: ctype macros (_P/_X/_N...), gettid, thread names
+#endif
+#ifdef __vita__
+extern "C" void xr_vita_get_mem_info(uint64_t* total_ram, uint64_t* free_ram, uint64_t* free_cdram);
 #endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -130,10 +133,25 @@ struct xr_ppath
     char s[1300];
     explicit xr_ppath(const char* p)
     {
-        size_t i = 0;
-        for (; p && p[i] && i < sizeof(s) - 1; ++i)
-            s[i] = p[i] == '\\' ? '/' : p[i];
-        s[i] = 0;
+        size_t out = 0;
+#ifdef __vita__
+        // PS Vita newlib does not honor chdir() for relative paths without a device prefix (ux0:/app0:).
+        // Route relative game paths automatically to ux0:data/stalker_ogsr/.
+        if (p && p[0] && !strchr(p, ':'))
+        {
+            static constexpr const char kBase[] = "ux0:data/stalker_ogsr/";
+            const size_t blen = sizeof(kBase) - 1;
+            memcpy(s, kBase, blen);
+            out = blen;
+            if (p[0] == '.' && (p[1] == '/' || p[1] == '\\'))
+                p += 2;
+            else if (p[0] == '/' || p[0] == '\\')
+                p += 1;
+        }
+#endif
+        for (size_t i = 0; p && p[i] && out < sizeof(s) - 1; ++i)
+            s[out++] = p[i] == '\\' ? '/' : p[i];
+        s[out] = 0;
     }
     operator const char*() const { return s; }
 };
@@ -344,8 +362,8 @@ inline void Sleep(DWORD ms) { usleep(ms * 1000); }
 // FramesToCapture addresses -- glibc's backtrace() already includes its own
 // call frame as entry 0, so that one extra skip accounts for it.
 #define _ReturnAddress() __builtin_return_address(0)
-#ifdef __SWITCH__
-#include "xr_platform_nx_backtrace.h" // Horizon: no backtrace(); capture yields no frames
+#if defined(__SWITCH__) || defined(__vita__)
+#include "xr_platform_nx_backtrace.h" // Horizon/Vita: no backtrace(); capture yields no frames
 #elif defined(__ANDROID__)
 #include "xr_platform_android_backtrace.h" // bionic has backtrace() only from API 33
 #else
@@ -559,14 +577,23 @@ union ULARGE_INTEGER
     struct { DWORD LowPart; DWORD HighPart; };
     uint64_t QuadPart;
 };
+#ifndef __vita__
 #include <sys/statvfs.h>
+#endif
 inline BOOL GetDiskFreeSpaceEx(const char* path, ULARGE_INTEGER*, ULARGE_INTEGER* totalBytes, ULARGE_INTEGER* freeBytes)
 {
+#ifdef __vita__
+    (void)path;
+    if (totalBytes) totalBytes->QuadPart = 4ull * 1024ull * 1024ull * 1024ull;
+    if (freeBytes) freeBytes->QuadPart = 1024ull * 1024ull * 1024ull;
+    return TRUE;
+#else
     struct statvfs st{};
     if (0 != statvfs(xr_ppath(path), &st)) return FALSE;
     if (totalBytes) totalBytes->QuadPart = (uint64_t)st.f_frsize * (uint64_t)st.f_blocks;
     if (freeBytes) freeBytes->QuadPart = (uint64_t)st.f_frsize * (uint64_t)st.f_bavail;
     return TRUE;
+#endif
 }
 
 // __declspec(dllexport/dllimport/...) -- every module here already routes
@@ -585,8 +612,8 @@ inline BOOL GetDiskFreeSpaceEx(const char* path, ULARGE_INTEGER*, ULARGE_INTEGER
 // дебаггер) -- Linux-specific аналог WinAPI IsDebuggerPresent().
 inline BOOL IsDebuggerPresent()
 {
-#if defined(__SWITCH__) || defined(__APPLE__)
-    // Horizon and Darwin have no /proc: avoid failing fopen() on every log line.
+#if defined(__SWITCH__) || defined(__APPLE__) || defined(__vita__)
+    // Horizon, Darwin, and PS Vita have no /proc: avoid failing fopen() on every log line.
     return FALSE;
 #else
     FILE* f = fopen("/proc/self/status", "r");
@@ -822,7 +849,11 @@ inline DWORD GetLastError() { return (DWORD)errno; }
 // exactly how real GetCurrentThread() works (a fixed pseudo-handle, not a
 // real per-call one).
 // ---------------------------------------------------------------------------
+#if INTPTR_MAX > 0x7FFFFFFF
 inline constexpr intptr_t XR_THREAD_HANDLE_TAG = (intptr_t)1 << 62;
+#else
+inline constexpr intptr_t XR_THREAD_HANDLE_TAG = (intptr_t)1 << 30;
+#endif
 inline HANDLE xr_thread_handle(long tid) { return (HANDLE)(XR_THREAD_HANDLE_TAG | (intptr_t)(unsigned)tid); }
 inline bool xr_is_thread_handle(HANDLE h) { return ((intptr_t)h & XR_THREAD_HANDLE_TAG) != 0; }
 inline long xr_thread_handle_tid(HANDLE h) { return (long)((intptr_t)h & ~XR_THREAD_HANDLE_TAG); }
@@ -845,7 +876,14 @@ struct PROCESS_MEMORY_COUNTERS
 };
 inline BOOL GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS* pc, DWORD)
 {
-#ifdef __APPLE__
+#ifdef __vita__
+    uint64_t totalRam = 0, freeRam = 0, freeCdram = 0;
+    xr_vita_get_mem_info(&totalRam, &freeRam, &freeCdram);
+    const uint64_t used = totalRam > freeRam ? (totalRam - freeRam) : 0;
+    pc->WorkingSetSize = static_cast<size_t>(used);
+    pc->PagefileUsage = static_cast<size_t>(used);
+    return TRUE;
+#elif defined(__APPLE__)
     mach_task_basic_info_data_t info{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
@@ -890,7 +928,19 @@ struct MEMORYSTATUSEX
 };
 inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX* ms)
 {
-#ifdef __APPLE__
+#ifdef __vita__
+    uint64_t totalRam = 0, freeRam = 0, freeCdram = 0;
+    xr_vita_get_mem_info(&totalRam, &freeRam, &freeCdram);
+    ms->ullTotalPhys = totalRam;
+    ms->ullAvailPhys = freeRam;
+    ms->ullTotalPageFile = totalRam;
+    ms->ullAvailPageFile = freeRam;
+    ms->ullTotalVirtual = totalRam;
+    ms->ullAvailVirtual = freeRam;
+    ms->ullAvailExtendedVirtual = freeCdram;
+    ms->dwMemoryLoad = totalRam ? (DWORD)(((totalRam - freeRam) * 100ull) / totalRam) : 0;
+    return TRUE;
+#elif defined(__APPLE__)
     uint64_t totalMem = 0;
     size_t len = sizeof(totalMem);
     if (sysctlbyname("hw.memsize", &totalMem, &len, nullptr, 0) != 0)
@@ -942,8 +992,8 @@ inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX* ms)
 // tid!=0: the same TID_TO_CLOCKID construction glibc's own pthread_getcpuclockid
 // uses internally -- works for any thread in the CALLING process without
 // special permission, which is all this profiler ever queries.
-#ifdef __SWITCH__
-// Horizon has no CLOCK_THREAD_CPUTIME_ID / CLOCK_PROCESS_CPUTIME_ID. Reporting "not available" (FALSE, 0)
+#if defined(__SWITCH__) || defined(__vita__)
+// Horizon / Vita have no CLOCK_THREAD_CPUTIME_ID / CLOCK_PROCESS_CPUTIME_ID. Reporting "not available" (FALSE, 0)
 // is honest: the cpu_budget instrument prints zeros instead of wall time passed off as CPU time.
 inline BOOL QueryThreadCycleTime(HANDLE, ULONG64* out) { if (out) *out = 0; return FALSE; }
 inline BOOL QueryProcessCycleTime(HANDLE, ULONG64* out) { if (out) *out = 0; return FALSE; }
@@ -1222,7 +1272,7 @@ inline std::unordered_map<void*, size_t>& xr_mmap_table() { static std::unordere
 // на случай будущего вызывающего, вреда от этого нет.
 inline void* MapViewOfFile(HANDLE mapHandle, DWORD /*access*/, DWORD offsetHigh, DWORD offsetLow, size_t size)
 {
-    const off_t offset = ((off_t)offsetHigh << 32) | (off_t)offsetLow;
+    const off_t offset = static_cast<off_t>(((int64_t)offsetHigh << 32) | (int64_t)offsetLow);
     size_t map_size = size;
     if (map_size == 0) // Windows: 0 = "map to end of file"
     {
@@ -1257,8 +1307,8 @@ inline int xr_unlink_posix(const char* p) { return unlink(xr_ppath(p)); }
 // are glibc's own 64-bit-explicit names for the same operation (used
 // instead of plain fseeko/ftello so this doesn't depend on _FILE_OFFSET_BITS
 // being set the same way project-wide).
-#if defined(__SWITCH__) || defined(__APPLE__)
-#define _fseeki64 fseeko // newlib/Darwin (LP64): off_t is already 64-bit, no *o64 names
+#if defined(__SWITCH__) || defined(__APPLE__) || defined(__vita__)
+#define _fseeki64 fseeko // newlib/Darwin: no *o64 names
 #define _ftelli64 ftello
 #else
 #define _fseeki64 fseeko64
@@ -1307,7 +1357,13 @@ inline char* GetCommandLine() { return xr_posix_command_line(); }
 
 inline DWORD GetModuleFileName(void* /*hModule*/, char* buf, DWORD size)
 {
-#ifdef __APPLE__
+#ifdef __vita__
+    if (!buf || size == 0) return 0;
+    static constexpr const char kExe[] = "ux0:data/stalker_ogsr/eboot.bin";
+    strncpy(buf, kExe, size - 1);
+    buf[size - 1] = 0;
+    return (DWORD)strlen(buf);
+#elif defined(__APPLE__)
     if (!buf || size == 0) return 0;
     uint32_t sz = static_cast<uint32_t>(size);
     if (_NSGetExecutablePath(buf, &sz) != 0)
@@ -1572,13 +1628,13 @@ inline int GetLocaleInfoA(LCID, LCTYPE type, char* out, int cap)
 
 // ShellExecuteA(…, "open", url, …) (shellapi.h) -- the start screen's web links. xdg-open is the
 // desktop-neutral "open with the default handler"; spawned detached, no shell in between.
-#ifndef XR_PLATFORM_IOS
+#if !defined(XR_PLATFORM_IOS) && !defined(__vita__)
 #include <spawn.h>
 extern char** environ;
 #endif
 inline HINSTANCE ShellExecuteA(HWND, const char*, const char* file, const char*, const char*, int)
 {
-#ifdef XR_PLATFORM_IOS
+#if defined(XR_PLATFORM_IOS) || defined(__vita__)
     (void)file;
     return reinterpret_cast<HINSTANCE>(2);
 #else

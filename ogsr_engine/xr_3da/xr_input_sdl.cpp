@@ -7,7 +7,7 @@
 #ifdef XR_INPUT_PAD
 #include "nx/xr_nx_pad.h"     // the pad state: libnx HID on the Switch, android/xr_android_pad.cpp on Android
 #include "xr_platform_time.h" // xrPlatform::TickCount64
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__vita__)
 extern "C" void xr_android_pad_finger_down(uint32_t id, float x01, float y01);
 #endif
 #endif
@@ -35,6 +35,7 @@ ENGINE_API bool g_pad_attached = false;
 // современного соответствия -- современных клавиатур с ними не существует,
 // сопоставлены с SDL_SCANCODE_UNKNOWN (никогда не придут от реального SDL).
 // ---------------------------------------------------------------------------
+#ifndef __vita__
 namespace
 {
 struct KeyPair { SDL_Scancode sc; int dik; };
@@ -87,21 +88,32 @@ constexpr KeyPair kKeyMap[] = {
     {SDL_SCANCODE_INTERNATIONAL4, DIK_CONVERT}, {SDL_SCANCODE_INTERNATIONAL5, DIK_NOCONVERT},
 };
 } // namespace
+#endif // !__vita__
 
 int CInput::ScancodeToDik(SDL_Scancode sc)
 {
+#ifdef __vita__
+    (void)sc;
+    return -1;
+#else
     for (const auto& kv : kKeyMap)
         if (kv.sc == sc)
             return kv.dik;
     return -1; // не в таблице -- нет портируемого соответствия, пропустить
+#endif
 }
 
 SDL_Scancode CInput::DikToScancode(int dik)
 {
+#ifdef __vita__
+    (void)dik;
+    return SDL_SCANCODE_UNKNOWN;
+#else
     for (const auto& kv : kKeyMap)
         if (kv.dik == dik)
             return kv.sc;
     return SDL_SCANCODE_UNKNOWN;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -112,10 +124,8 @@ CInput::CInput(bool bExclusive, int deviceForInit)
 
     Log("Starting INPUT device (SDL2)...");
 
-#ifdef __SWITCH__
-    // Horizon: no SDL video at all. SDL's Switch video driver is EGL/GLES and would claim the ONE
-    // NWindow this title has, which the Vulkan swapchain (VK_NN_vi_surface) needs. Input comes straight
-    // from libnx HID; there is no window handle and no text input (an on-screen keyboard is a later job).
+#if defined(__SWITCH__) || defined(__vita__)
+    // Horizon / PS Vita: no SDL video at all. Input comes straight from native HID (libnx / SceCtrl+SceTouch).
     xr_nx_pad_init();
     m_window = nullptr;
 #else
@@ -159,7 +169,7 @@ CInput::~CInput()
     Device.seqFrame.Remove(this);
     Device.seqAppDeactivate.Remove(this);
     Device.seqAppActivate.Remove(this);
-#ifndef __SWITCH__ // the SDL library is not linked on Horizon
+#if !defined(__SWITCH__) && !defined(__vita__)
     if (m_text_input_active)
         SDL_StopTextInput();
 #endif
@@ -272,9 +282,9 @@ void CInput::exclusive_mode(const bool exclusive)
     // клавиатуры на SDL нет отдельного эксклюзивного режима -- она всегда
     // "неэксклюзивна" в терминах DirectInput (события идут через ОС как
     // обычно), что и было НЕэксклюзивным путём на Windows.
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__vita__)
     SDL_SetRelativeMouseMode(exclusive ? SDL_TRUE : SDL_FALSE);
-#endif // Horizon: no mouse to capture; the right stick already produces relative motion
+#endif
 }
 
 void CInput::OnAppActivate(void)
@@ -302,7 +312,7 @@ void CInput::OnAppDeactivate(void)
 // ---------------------------------------------------------------------------
 void CInput::OnFrame(void)
 {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
     dwCurTime = (u32)xrPlatform::TickCount64();
     PollNxPad();
 #else
@@ -394,12 +404,10 @@ void CInput::OnFrame(void)
 
 bool CInput::get_dik_name(int dik, char* dest, int dest_sz) const
 {
-#ifdef __SWITCH__
-    // SDL_GetScancodeName lives in the SDL library, which the Switch build does not link at all (see
-    // Layers/xrRenderVulkan/CMakeLists.txt). Key names only label bindings in the options UI.
+#if defined(__SWITCH__) || defined(__vita__)
     (void)dik; (void)dest; (void)dest_sz;
     return false;
-#endif
+#else
     const SDL_Scancode sc = DikToScancode(dik);
     if (sc == SDL_SCANCODE_UNKNOWN)
         return false;
@@ -409,18 +417,20 @@ bool CInput::get_dik_name(int dik, char* dest, int dest_sz) const
     strncpy(dest, name, dest_sz - 1);
     dest[dest_sz - 1] = 0;
     return true;
+#endif
 }
 
 void CInput::clip_cursor(bool clip)
 {
-#if defined(__SWITCH__) || defined(XR_PLATFORM_MOBILE)
-    (void)clip; // no desktop cursor to grab on Horizon / Android / iOS
+#if defined(__SWITCH__) || defined(__vita__) || defined(XR_PLATFORM_MOBILE)
+    (void)clip; // no desktop cursor to grab on Horizon / Vita / Android / iOS
     return;
-#endif
+#else
     if (!pInput || !pInput->window())
         return;
     SDL_SetWindowGrab(pInput->window(), clip ? SDL_TRUE : SDL_FALSE);
     SDL_ShowCursor(clip ? SDL_DISABLE : SDL_ENABLE);
+#endif
 }
 
 #ifdef XR_INPUT_PAD

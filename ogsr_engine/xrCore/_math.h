@@ -43,6 +43,8 @@ inline u64 GetCLK()
 #endif
     return v;
 }
+#elif defined(__vita__)
+inline u64 GetCLK() { return xr_nx_ticks(); }
 #else
 inline u64 GetCLK() { return __rdtsc(); }
 #endif

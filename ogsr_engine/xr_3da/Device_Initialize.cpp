@@ -2,8 +2,8 @@
 #include "resource.h"
 #ifdef _MSC_VER
 #include <winternl.h> // unused in this file (grepped) -- dead include
-#elif !defined(__SWITCH__)
-#include <SDL2/SDL.h> // the render window (Linux / Android)
+#elif !defined(__SWITCH__) && !defined(__vita__)
+#include <SDL2/SDL.h> // the render window (Linux / Android / macOS / iOS)
 #endif
 
 ENGINE_API float g_display_dpi = 0.f; // IInputReceiver.h: set with the window where the platform says (Android)
@@ -31,6 +31,8 @@ static void LogOsVersion()
 // Horizon has no uname(); libnx knows the firmware version (hosversionGet), but the engine does not
 // link libnx's version API yet. Name the platform instead of pretending to have a kernel string.
 static void LogOsVersion() { Msg("--OS Version: [Horizon OS (Nintendo Switch homebrew)]"); }
+#elif defined(__vita__)
+static void LogOsVersion() { Msg("--OS Version: [PlayStation Vita OS (vitaSDK + vitaGL, port by Tsifrokayf)]"); }
 #else
 #include <sys/utsname.h>
 static void LogOsVersion()
@@ -116,8 +118,8 @@ void CRenderDevice::Initialize()
 
         TracySetProgramName("OGSR Engine");
     }
-#elif defined(__SWITCH__)
-    // Horizon: no window object at all -- the swapchain takes libnx's default NWindow (VK_NN_vi_surface).
+#elif defined(__SWITCH__) || defined(__vita__)
+    // Horizon / PS Vita: no SDL window object -- swapchain / vitaGL owns the native framebuffer directly.
 #else
     // Linux / Android: an SDL window; HWND is SDL_Window* (vk_core.cpp creates the surface with SDL_Vulkan_CreateSurface,
     // xr_input_sdl.cpp pumps its events). The renderer sets the real size/mode later (vk_apply_window_mode_sdl).

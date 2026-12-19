@@ -2042,7 +2042,7 @@ bool UIRml::WheelKey(int dik, bool down)
         s_wh = Wheel::Idle;
         if (CActor* a = Actor())
         {
-#if defined(__SWITCH__) || defined(XR_PLATFORM_MOBILE)
+#if defined(__SWITCH__) || defined(XR_PLATFORM_MOBILE) || defined(__vita__)
             wheel_next_weapon(a);
 #else
             wheel_press(a, kWPN_NEXT);

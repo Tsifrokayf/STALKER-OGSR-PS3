@@ -2,8 +2,8 @@
 # and cmake/gen_module_sources.sh. Keep in sync with the Windows project; do not add sources here.
 include(${CMAKE_CURRENT_SOURCE_DIR}/CMakeSources.cmake)
 
-if(OGSR_SWITCH)
-    # TracyClient.cpp #errors on unknown platforms (no Horizon port); TRACY_ENABLE is off, so the headers are no-ops.
+if(OGSR_SWITCH OR OGSR_VITA)
+    # TracyClient.cpp #errors on Horizon/PS Vita; TRACY_ENABLE is off, so the headers are no-ops.
     list(FILTER XRCORE_SOURCES EXCLUDE REGEX "TracyClient\.cpp$")
 endif()
 add_library(xrCore STATIC ${XRCORE_SOURCES})
@@ -39,7 +39,7 @@ target_compile_definitions(xrCore PRIVATE
 # Linux's LP64 data model (lzodefs.h ~line 521). Left undefined here on purpose.
 
 target_link_libraries(xrCore PUBLIC
-    $<$<NOT:$<BOOL:${OGSR_SWITCH}>>:mimalloc-static>
+    $<$<AND:$<NOT:$<BOOL:${OGSR_SWITCH}>>,$<NOT:$<BOOL:${OGSR_VITA}>>>:mimalloc-static>
     squashfs
     lzo
 )

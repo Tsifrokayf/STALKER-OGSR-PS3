@@ -46,7 +46,14 @@ _processor_info::_processor_info()
 #ifndef XR_CPU_HAS_CPUID
     // ARM64 has no CPUID: identification lives in MIDR_EL1 / HWCAP, which user space reads
     // through the kernel (/proc/cpuinfo) or sysctl on Apple Silicon.
-#ifdef __APPLE__
+#ifdef __vita__
+    strcpy_s(vendor, sizeof(vendor), "ARM");
+    strcpy_s(brand, sizeof(brand), "ARM Cortex-A9 (PS Vita)");
+    family = 7; // ARMv7-A
+    model = 0xc09;
+    stepping = 0;
+    clearFeatures();
+#elif defined(__APPLE__)
     strcpy_s(vendor, sizeof(vendor), "Apple");
     strcpy_s(brand, sizeof(brand), "Apple Silicon");
     {
@@ -165,13 +172,23 @@ _processor_info::_processor_info()
     // coresCount into threadCount.
     threadCount = (unsigned int)sysconf(_SC_NPROCESSORS_ONLN);
     coresCount = threadCount;
-#ifdef __APPLE__
+#ifdef __vita__
+    strcpy_s(vendor, sizeof(vendor), "ARM");
+    strcpy_s(brand, sizeof(brand), "ARM Cortex-A9 (PS Vita)");
+    family = 7; // ARMv7-A
+    model = 0xc09;
+    stepping = 0;
+    clearFeatures();
+#elif defined(__APPLE__)
     {
         int phys = 0;
         size_t psz = sizeof(phys);
         if (sysctlbyname("hw.physicalcpu", &phys, &psz, nullptr, 0) == 0 && phys > 0)
             coresCount = (unsigned int)phys;
     }
+#elif defined(__vita__)
+    coresCount = 3;
+    threadCount = 3;
 #else
     if (FILE* f = fopen("/proc/cpuinfo", "r"))
     {

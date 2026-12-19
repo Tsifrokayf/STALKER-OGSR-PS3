@@ -37,8 +37,8 @@ target_include_directories(squashfs PUBLIC
 target_include_directories(squashfs PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/inc_posix
 )
-if(OGSR_SWITCH)
-    # newlib: <sys/endian.h> only; forward glibc's <endian.h> to it.
+if(OGSR_SWITCH OR OGSR_VITA)
+    # newlib (Switch/Vita): <sys/endian.h> only; forward glibc's <endian.h> to it.
     target_include_directories(squashfs PRIVATE ${OGSR_ENGINE_DIR}/cmake/nx_compat)
 endif()
 target_compile_definitions(squashfs PUBLIC SQFS_STATIC)

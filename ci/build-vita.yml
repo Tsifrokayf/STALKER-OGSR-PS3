@@ -1,0 +1,34 @@
+name: Build PS Vita VPK (OGSR Engine)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, vita ]
+
+jobs:
+  build-vita-vpk:
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools & VitaSDK libraries
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3 python3-pil
+          vdpm refresh 2026.08 || vdpm update
+          vdpm install vitaGL openal-soft luajit
+
+      - name: Build PS Vita VPK
+        env:
+          VITASDK: /usr/local/vitasdk
+        run: |
+          bash scripts/build_vita.sh
+
+      - name: Upload VPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: STALKER-OGSR-Vita-Tsifrokayf
+          path: dist/STALKER-OGSR-Vita-Tsifrokayf.vpk
+          retention-days: 30

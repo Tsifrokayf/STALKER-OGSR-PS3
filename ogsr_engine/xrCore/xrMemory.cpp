@@ -6,9 +6,8 @@
 #endif
 #include "xrsharedmem.h"
 
-// Horizon: mimalloc's OS layer needs mmap, which newlib/libnx do not have. newlib's malloc (over the
-// libnx heap) carries the engine until a Horizon-specific mimalloc prim (svcMapPhysicalMemory/virtmem) exists.
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SWITCH__)
+// Horizon / Vita: mimalloc's OS layer needs mmap, which newlib does not have.
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SWITCH__) && !defined(__vita__)
 #define USE_MIMALLOC
 #endif
 
@@ -195,7 +194,7 @@ static u64 ReadStatusField(const char* buf, const char* key)
 
 static void FillProcessMemInfo(SProcessMemInfo& minfo)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__vita__)
     MEMORYSTATUSEX mem{};
     mem.dwLength = sizeof(mem);
     if (GlobalMemoryStatusEx(&mem))

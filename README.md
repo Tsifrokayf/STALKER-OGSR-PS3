@@ -1,17 +1,15 @@
-<h1 align="center">OGSR 2</h1>
+<h1 align="center">S.T.A.L.K.E.R. OGSR — PlayStation Vita Edition</h1>
 
 <p align="center">
-  <b>Движок X-Ray для «S.T.A.L.K.E.R.: Тень Чернобыля» на Vulkan — ПК, Nintendo Switch, Android, Linux</b><br>
-  <i>X-Ray engine for S.T.A.L.K.E.R.: Shadow of Chernobyl, rebuilt on Vulkan for PC, Nintendo Switch, Android and Linux</i>
+  <b>Нативный порт движка OGSR на PlayStation Vita (ARMv7 Cortex-A9 + vitaGL)</b><br>
+  Подробная инструкция по установке VPK, управлению и «картофельным» настройкам графики — в <a href="README_VITA.md"><b>README_VITA.md</b></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/API-Vulkan%201.3-AC162C?style=flat-square&logo=vulkan&logoColor=white" alt="Vulkan 1.3">
+  <img src="https://img.shields.io/badge/Platform-PS%20Vita%20ARMv7-003791?style=flat-square" alt="PS Vita ARMv7">
+  <img src="https://img.shields.io/badge/Renderer-vitaGL%20Forward-1E88E5?style=flat-square" alt="vitaGL">
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++20">
-  <img src="https://img.shields.io/badge/Windows-x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64">
-  <img src="https://img.shields.io/badge/Switch-homebrew-E60012?style=flat-square&logo=nintendoswitch&logoColor=white" alt="Nintendo Switch homebrew">
-  <img src="https://img.shields.io/badge/Android-arm64-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android arm64">
-  <img src="https://img.shields.io/badge/status-в%20разработке-orange?style=flat-square" alt="status: work in progress">
+  <img src="https://img.shields.io/badge/status-Stage%201%20Alpha-orange?style=flat-square" alt="Stage 1 Alpha">
 </p>
 
 <p align="center">
@@ -19,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#русский"><b>Русский</b></a> · <a href="#english"><b>English</b></a>
+  <a href="README_VITA.md"><b>PS Vita (инструкция)</b></a> · <a href="#русский"><b>О движке (RU)</b></a> · <a href="#english"><b>About Engine (EN)</b></a>
 </p>
 
 ---

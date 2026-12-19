@@ -1191,7 +1191,7 @@ float ui_scale()
 {
     if (g_ui_scale > 0.f)
         return g_ui_scale;
-#if defined(XR_PLATFORM_MOBILE)
+#if defined(XR_PLATFORM_MOBILE) || defined(__vita__)
     return 1.25f;
 #elif defined(__SWITCH__)
     return Device.dwHeight <= 720 ? 1.2f : 1.f; // handheld; docked it is a TV

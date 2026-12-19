@@ -107,7 +107,7 @@ u32 MODEL::memory()
 namespace
 {
 constexpr u32 kCDBCacheMagic = 0x42444358u; // 'XCDB'
-constexpr u32 kCDBCacheVersion = 1;
+constexpr u32 kCDBCacheVersion = (sizeof(void*) == 8) ? 1u : 101u;
 
 #pragma pack(push, 4)
 struct CDBCacheHeader
@@ -166,7 +166,7 @@ bool read_all(FILE* f, void* data, size_t bytes)
 
 bool MODEL::cache_save(const char* path, u64 key)
 {
-    static_assert(sizeof(AABBNoLeafNode) == 40, "node layout changed — bump kCDBCacheVersion and re-check encode_link");
+    static_assert(sizeof(AABBNoLeafNode) == (sizeof(void*) == 8 ? 40 : 32), "node layout changed — bump kCDBCacheVersion and re-check encode_link");
     if (S_READY != status || !tree || !tree->GetTree())
         return false;
     // Only the exact shape build() produces (non-quantized no-leaf multi-node tree).

@@ -35,8 +35,11 @@
 
 #ifndef _MSC_VER
 
+#undef __int64
 #define __int64 long long int
+#ifndef __stdcall
 #define __stdcall /* */
+#endif
 
 #endif
 

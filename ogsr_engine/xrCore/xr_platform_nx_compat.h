@@ -2,6 +2,10 @@
 // commented. Included from xr_platform_win32_shim.h right after <cctype>.
 #pragma once
 #include <ctype.h>
+#ifdef __cplusplus
+// Pull in libstdc++ <locale> (bits/ctype_base.h) BEFORE undefining newlib's _U/_L/_N/_S/_P/_C/_X/_B masks!
+#include <locale>
+#endif
 #include <pthread.h>
 #include <sys/types.h>
 #include <stdint.h>

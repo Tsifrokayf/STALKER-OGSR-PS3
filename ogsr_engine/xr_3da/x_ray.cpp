@@ -574,7 +574,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lp
     // Heap-corruption hunt: mimalloc is built with MI_GUARDED (1/4000 allocations
     // get a trailing guard page — an overrun AVs at the corrupting WRITE, not at
     // some later allocation). -mi_guard N tightens sampling to 1/N (default 32).
-#ifndef __SWITCH__ // no mimalloc on Horizon (see xrCore/xrMemory.cpp)
+#if !defined(__SWITCH__) && !defined(__vita__) // no mimalloc on Horizon / PS Vita (see xrCore/xrMemory.cpp)
     if (const char* mg = strstr(lpCmdLine, "-mi_guard"))
     {
         int rate = atoi(mg + sizeof("-mi_guard") - 1);
@@ -728,6 +728,11 @@ static void xr_ios_sync_bundle_overlay(const char* dstRoot)
         }
     }
 }
+#elif defined(__vita__)
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
+extern "C" void xr_vita_show_missing_data_screen();
 #endif
 int main(int argc, char** argv)
 {
@@ -806,6 +811,55 @@ int main(int argc, char** argv)
         char cwd[512] = {};
         getcwd(cwd, sizeof(cwd));
         fprintf(stderr, "[ogsr/ios] main: cwd=%s, fsgame.ltx %s\n", cwd, access("fsgame.ltx", F_OK) == 0 ? "PRESENT" : "MISSING");
+    }
+#elif defined(__vita__)
+    {
+        // Maximize official PS Vita clocks (444 MHz CPU, 222 MHz GPU/Bus, 166 MHz Xbar)
+        scePowerSetArmClockFrequency(444);
+        scePowerSetBusClockFrequency(222);
+        scePowerSetGpuClockFrequency(222);
+        scePowerSetGpuXbarClockFrequency(166);
+
+        sceIoMkdir("ux0:data", 0777);
+        sceIoMkdir("ux0:data/stalker_ogsr", 0777);
+        sceIoMkdir("ux0:data/stalker_ogsr/_appdata_", 0777);
+        sceIoMkdir("ux0:data/stalker_ogsr/_appdata_/logs", 0777);
+
+        freopen("ux0:data/stalker_ogsr/stderr.log", "w", stderr);
+        freopen("ux0:data/stalker_ogsr/stdout.log", "w", stdout);
+        setvbuf(stderr, nullptr, _IONBF, 0);
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+
+        // Copy default fsgame.ltx from app0: if missing
+        if (access("ux0:data/stalker_ogsr/fsgame.ltx", F_OK) != 0 && access("app0:fsgame.ltx", F_OK) == 0)
+        {
+            if (FILE* src = fopen("app0:fsgame.ltx", "rb"))
+            {
+                if (FILE* dst = fopen("ux0:data/stalker_ogsr/fsgame.ltx", "wb"))
+                {
+                    char buf[4096];
+                    size_t n;
+                    while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
+                        fwrite(buf, 1, n, dst);
+                    fclose(dst);
+                }
+                fclose(src);
+            }
+        }
+
+        const bool hasGameData =
+            (access("ux0:data/stalker_ogsr/gamedata.db0", F_OK) == 0) ||
+            (access("ux0:data/stalker_ogsr/gamedata/config/system.ltx", F_OK) == 0);
+        fprintf(stderr, "[ogsr/vita] main: ux0:data/stalker_ogsr fsgame=%s data=%s\n",
+                access("ux0:data/stalker_ogsr/fsgame.ltx", F_OK) == 0 ? "OK" : "MISSING",
+                hasGameData ? "OK" : "MISSING");
+
+        if (!hasGameData)
+        {
+            xr_vita_show_missing_data_screen();
+            sceKernelExitProcess(0);
+            return 0;
+        }
     }
 #elif !defined(__SWITCH__)
     if (const char* envDir = getenv("OGSR_GAME_PATH"); envDir && envDir[0])
@@ -1036,6 +1090,10 @@ int main(int argc, char** argv)
 #ifdef __ANDROID__
     const int rc = WinMain(nullptr, nullptr, cmd + args_at, 0);
     xr_android_exit_trace("WinMain returned");
+    return rc;
+#elif defined(__vita__)
+    const int rc = WinMain(nullptr, nullptr, cmd + args_at, 0);
+    sceKernelExitProcess(rc);
     return rc;
 #else
     return WinMain(nullptr, nullptr, cmd + args_at, 0);
@@ -1327,7 +1385,7 @@ void Ed_RenderFrame()
 // XR_ONLINE_SERVER never calls any Ed_* function below (no viewport, no editor
 // host) — guarded out rather than stubbed, since the VKEditor::/VK::ImGuiVK::
 // symbols they call belong to xrRenderVulkan, which this target doesn't link.
-#ifndef XR_ONLINE_SERVER
+#if !defined(XR_ONLINE_SERVER) && !defined(__vita__)
 namespace VKEditor
 {
 void HostSetCamera(const Fvector& pos, const Fvector& dir, const Fvector& up, float fov_deg, float zn, float zf);

@@ -49,7 +49,7 @@ target_link_libraries(xrGame PUBLIC
     imgui
     RmlUi::Core
 )
-if(NOT OGSR_SWITCH)
+if(NOT OGSR_SWITCH AND NOT OGSR_VITA)
     # xr_input.h uses the SDL CInput on Android, iOS, macOS, and Linux (xr_input_sdl.h includes <SDL2/SDL.h>).
     target_link_libraries(xrGame PUBLIC SDL2::SDL2)
 endif()

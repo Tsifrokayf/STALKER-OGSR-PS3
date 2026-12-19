@@ -30,6 +30,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     # devkitPro's toolchain does not implement LINK_GROUP:RESCAN; spell the group out.
     target_link_libraries(xr_3da PRIVATE
         -Wl,--start-group xrGame xrRenderVulkan xrSound xrParticles xrCDB Luabind xrCore squashfs lzo xr_nx_libc -Wl,--end-group)
+elseif(OGSR_VITA)
+    target_link_libraries(xr_3da PRIVATE
+        -Wl,--start-group xrGame xrRenderVitaGL xrSound xrParticles xrCDB Luabind xrCore squashfs lzo xr_vita_libc -Wl,--end-group)
 elseif(APPLE)
     # Apple ld64 resolves static archive cycles natively and does not support GNU --start-group.
     target_link_libraries(xr_3da PRIVATE
@@ -54,7 +57,35 @@ if(OGSR_NGX_LIBRARY)
     target_link_libraries(xr_3da PRIVATE ${OGSR_NGX_LIBRARY} ${CMAKE_DL_LIBS})
 endif()
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
+if(OGSR_VITA)
+    get_target_property(_xr_srcs xr_3da SOURCES)
+    list(FILTER _xr_srcs EXCLUDE REGEX "[Xx]r_input\\.cpp$")
+    set_property(TARGET xr_3da PROPERTY SOURCES ${_xr_srcs})
+    target_sources(xr_3da PRIVATE xr_input_sdl.cpp vita/xr_vita_pad.c)
+    # Link vitaGL + OpenAL Soft + PS Vita OS stubs in exact static dependency order
+    target_link_libraries(xr_3da PRIVATE
+        vitaGL
+        vitaShaRK
+        SceShaccCgExt
+        mathneon
+        SceGxm_stub
+        SceDisplay_stub
+        SceCtrl_stub
+        SceTouch_stub
+        SceAudio_stub
+        SceAudioIn_stub
+        ScePower_stub
+        SceAppMgr_stub
+        SceCommonDialog_stub
+        SceSysmodule_stub
+        SceKernelDmacMgr_stub
+        SceShaccCg_stub
+        taihen_stub
+        xr_vita_libc
+        pthread
+        m
+    )
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     # Xr_input.cpp is an inert stub off-MSVC: use SDL2 keyboard/mouse/gamepad/touch backend on
     # Android, iOS, macOS, and Linux (Steam Deck / PC / ARM64).
     get_target_property(_xr_srcs xr_3da SOURCES)

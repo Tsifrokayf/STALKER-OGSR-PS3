@@ -1228,7 +1228,7 @@ UIRml::InputSource UIRml::ActiveInputSource()
     if (g_pad_attached)
         return InputSource::Gamepad;
     return g_touch_controls ? InputSource::Touch : InputSource::Keyboard;
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(__vita__)
     return InputSource::Gamepad;
 #else
     if (g_touch_controls && !s_kb_mode)

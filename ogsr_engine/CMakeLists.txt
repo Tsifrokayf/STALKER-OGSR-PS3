@@ -10,15 +10,20 @@
 # source + distro OpenSSL/protobuf). Streamline and FidelityFX are Windows-only (reported unavailable).
 cmake_minimum_required(VERSION 3.24)  # CMAKE_FIND_PACKAGE_REDIRECTS_DIR (freetype for RmlUi)
 
-if(NOT UNIX AND NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
-    message(FATAL_ERROR "ogsr_engine/CMakeLists.txt is the Linux port build; use the .sln on Windows.")
+if(NOT UNIX AND NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch" AND NOT OGSR_VITA)
+    message(FATAL_ERROR "ogsr_engine/CMakeLists.txt is the non-Windows port build; use the .sln on Windows.")
 endif()
 
 project(ogsr_engine_linux CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(OGSR_VITA)
+    # PS Vita ELF -> vita-elf-create requires non-PIC relocations (-Wl,-q), NOT -fPIC GOT relocations (R_ARM_BASE_PREL)!
+    set(CMAKE_POSITION_INDEPENDENT_CODE OFF)
+else()
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 set(OGSR_ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(OGSR_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -78,7 +83,10 @@ if(OGSR_SWITCH)
     # libc gaps of newlib/libnx (pread, sysconf, ...): see cmake/nx_compat/nx_libc_shims.c
     add_library(xr_nx_libc STATIC ${CMAKE_CURRENT_SOURCE_DIR}/cmake/nx_compat/nx_libc_shims.c)
 endif()
-if(NOT OGSR_SWITCH) # Horizon has no mmap: see xrCore/xrMemory.cpp
+if(OGSR_VITA)
+    add_library(xr_vita_libc STATIC ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita_compat/vita_libc_shims.c)
+endif()
+if(NOT OGSR_SWITCH AND NOT OGSR_VITA) # Horizon/Vita have no mmap: see xrCore/xrMemory.cpp
     add_subdirectory(${OGSR_3RD_PARTY_DIR}/mimalloc/mimalloc ${CMAKE_BINARY_DIR}/mimalloc)
 endif()
 if(ANDROID)
@@ -153,7 +161,7 @@ elseif(IOS)
     # AppleClang on iOS has built-in lock-free atomics (no libatomic.dylib); prevent STATIC_LIBRARY try_compile false positive.
     set(HAVE_LIBATOMIC FALSE CACHE BOOL "" FORCE)
     add_subdirectory(${OGSR_OPENAL_DIR} ${CMAKE_BINARY_DIR}/openal EXCLUDE_FROM_ALL)
-elseif(NOT OGSR_SWITCH)
+elseif(NOT OGSR_SWITCH AND NOT OGSR_VITA)
     # Linux / macOS: find system/Homebrew SDL2 at top-level so xrRenderVulkan, xrGame, and xr_3da all see SDL2::SDL2.
     find_package(SDL2 REQUIRED)
 endif()
@@ -187,7 +195,7 @@ add_subdirectory(${OGSR_3RD_PARTY_DIR}/RmlUi ${CMAKE_BINARY_DIR}/RmlUi EXCLUDE_F
 # goes through the null-by-default hook table in xrOnlineNet/NET_GNS_Transport.h, so a build
 # without it is a stock single-player engine. Off by default on arm64 (Switch: no online play,
 # and GNS drags in protobuf + ~60 abseil .so files); ON elsewhere. -DOGSR_WITH_GNS=ON/OFF overrides.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64|arm)")
     set(_ogsr_gns_default OFF)
 else()
     set(_ogsr_gns_default ON)
@@ -220,8 +228,19 @@ add_subdirectory(xrCore)
 add_subdirectory(xrCDB)
 add_subdirectory(xrParticles)
 add_subdirectory(xrSound)
-add_subdirectory(LuaJIT/src ${CMAKE_BINARY_DIR}/LuaJIT)
+if(OGSR_VITA)
+    # PS Vita: link official VitaSDK 32-bit ARMv7 LuaJIT 2.1 static library with OGSR's headers & GC shims
+    add_library(luajit INTERFACE)
+    target_include_directories(luajit INTERFACE ${OGSR_ENGINE_DIR}/LuaJIT/src)
+    target_link_libraries(luajit INTERFACE "$ENV{VITASDK}/arm-vita-eabi/lib/libluajit-5.1.a" xr_vita_libc m)
+else()
+    add_subdirectory(LuaJIT/src ${CMAKE_BINARY_DIR}/LuaJIT)
+endif()
 add_subdirectory(Luabind)
-add_subdirectory(Layers/xrRenderVulkan)
+if(OGSR_VITA)
+    add_subdirectory(Layers/xrRenderVitaGL)
+else()
+    add_subdirectory(Layers/xrRenderVulkan)
+endif()
 add_subdirectory(xrGame)
 add_subdirectory(xr_3da)

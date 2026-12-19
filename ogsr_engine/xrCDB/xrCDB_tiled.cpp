@@ -24,7 +24,11 @@ int g_cdb_cache_read_threads = 0;
 // the save load -- the first collision query in each tile (a stalker's
 // activation box coming online) read 2-8 MB from the SD synchronously, 99-145 ms
 // each, on the loading path. 0 = off (demand loads only, as before).
+#ifdef __vita__
+int g_cdb_tile_preload_mb = 0; // PS Vita: demand-load CDB tiles to stay within LPDDR2 RAM
+#else
 int g_cdb_tile_preload_mb = 256;
+#endif
 
 // ============================================================================
 // Cache file: header | verts | tris | directory | per-tile node blobs.
@@ -35,7 +39,7 @@ int g_cdb_tile_preload_mb = 256;
 namespace
 {
 constexpr u32 kTiledCacheMagic = 0x54444358u; // 'XCDT'
-constexpr u32 kTiledCacheVersion = 1;
+constexpr u32 kTiledCacheVersion = (sizeof(void*) == 8) ? 1u : 101u;
 constexpr float kTileSize = 256.f;
 constexpr u32 kMaxTiles = 65536;
 constexpr u32 kEvictProtectTicks = 300; // ~5s at 60fps: recently-touched tiles are hot even outside the bubble
@@ -268,7 +272,7 @@ bool build_tile_from_ids(TILE_GRID& G, TILE& t, const xr_vector<u32>& ids)
 
 bool save_tiled(TILE_GRID& G, const char* path, u64 key)
 {
-    static_assert(sizeof(AABBNoLeafNode) == 40, "node layout changed — bump kTiledCacheVersion and re-check encode_link");
+    static_assert(sizeof(AABBNoLeafNode) == (sizeof(void*) == 8 ? 40 : 32), "node layout changed — bump kTiledCacheVersion and re-check encode_link");
 
     string_path tmp;
     xr_sprintf(tmp, "%s.tmp", path);

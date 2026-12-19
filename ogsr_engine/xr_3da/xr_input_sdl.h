@@ -23,7 +23,15 @@
 // нет вообще -- SDL_Window создаётся и управляется этим классом целиком.
 // ---------------------------------------------------------------------------
 
+#ifdef __vita__
+struct SDL_Window;
+using SDL_Scancode = int;
+#ifndef SDL_SCANCODE_UNKNOWN
+#define SDL_SCANCODE_UNKNOWN 0
+#endif
+#else
 #include <SDL2/SDL.h>
+#endif
 
 // A game pad drives the same IR_On* calls a keyboard+mouse would make (PollNxPad): Switch (libnx HID)
 // and SDL game controller + touch overlay on Android, iOS, macOS, and Linux (Steam Deck / PS4 Linux).

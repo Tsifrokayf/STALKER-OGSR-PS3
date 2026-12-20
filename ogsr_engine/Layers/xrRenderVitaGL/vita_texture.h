@@ -1,14 +1,16 @@
 #pragma once
-// PS Vita vitaGL Texture Manager with automatic potato DDS mipmap skipping
-// and hardware S3TC (DXT1/DXT3/DXT5) upload directly into Vita CDRAM VRAM.
+// PS Vita vitaGL Texture Manager: hardware S3TC (DXT1/DXT3/DXT5) full mipmap chains,
+// trilinear + anisotropic filtering, VRAM budget guard, combined X-Ray lightmaps,
+// and DDS cubemap skybox face loader.
 // Author: Tsifrokayf | Thanks: babasha, lesad710, OGSR Engine Team
 
 #include "vita_gl_common.h"
 #include "../../xr_3da/Render.h"
 
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <unordered_map>
-#include <mutex>
 
 namespace VitaGL
 {
@@ -32,7 +34,7 @@ public:
     bool   HasAlpha() const { return m_HasAlpha; }
     size_t GetMemBytes() const { return m_MemBytes; }
 
-    void CreateFromRGBA(const void* rgba, u32 w, u32 h);
+    void CreateFromRGBA(const void* rgba, u32 w, u32 h, bool clamp = true);
 
 private:
     bool LoadDDS(IReader* R, bool allowPotatoDownscale);
@@ -48,6 +50,17 @@ private:
     bool        m_HasAlpha   = false;
 };
 
+struct CVitaSkyCube
+{
+    // 6 separate 2D face textures: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z
+    GLuint faces[6] = {0, 0, 0, 0, 0, 0};
+    size_t memBytes = 0;
+    bool   valid    = false;
+
+    void Unload();
+    ~CVitaSkyCube() { Unload(); }
+};
+
 class CVitaResourceManager final : public IResourceManager
 {
 public:
@@ -55,8 +68,12 @@ public:
     ~CVitaResourceManager() override { ClearAll(); }
 
     CVitaTexture* GetOrLoad(const char* name, bool isUI = false);
+    CVitaTexture* GetOrLoadLightmap(const char* lmap1, const char* lmap2);
+    CVitaSkyCube* GetOrLoadSkyCube(const char* skyName);
+    void          ClearLevelResources();
     void          ClearAll();
     void          GetMemoryUsage(u32& totalBytes, u32& count) const;
+    size_t        GetTotalBytesApprox() const { return m_TotalBytes.load(std::memory_order_relaxed); }
     GLuint        GetWhiteTexture();
 
     xr_vector<ITexture*> FindTexture(const char* Name) const override;
@@ -64,6 +81,9 @@ public:
 private:
     mutable std::mutex                             m_Mx;
     std::unordered_map<std::string, CVitaTexture*> m_Cache;
+    std::unordered_map<std::string, CVitaTexture*> m_LmapCache;
+    std::unordered_map<std::string, CVitaSkyCube*> m_SkyCache;
+    std::atomic<size_t>                            m_TotalBytes{0};
     GLuint                                         m_WhiteTex = 0;
 };
 

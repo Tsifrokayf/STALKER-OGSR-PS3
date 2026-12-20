@@ -7,6 +7,8 @@
 // process pool. Before shipping, arc_db/FS callers must map WINDOWS of an archive, not the file.
 // ⚠fds made by dup() share one file offset, so lseek+read is serialised by a global mutex (no pread in newlib).
 #pragma once
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstddef>
 #include <mutex>
@@ -42,23 +44,36 @@ inline void* mmap(void* /*addr*/, size_t length, int /*prot*/, int /*flags*/, in
         size_t n;
         ~Note() { xr_nx_io_note(0, n, t1 - t0, xr_nx_ticks() - t1); }
     } note{t0, t1, length};
-    if (lseek(fd, offset, SEEK_SET) < 0)
+    for (int attempt = 0; attempt < 2; ++attempt)
     {
-        std::free(p);
-        return MAP_FAILED;
-    }
-    size_t done = 0;
-    while (done < length)
-    {
-        const ssize_t r = read(fd, static_cast<char*>(p) + done, length - done);
-        if (r <= 0)
+        if (lseek(fd, offset, SEEK_SET) < 0)
         {
+            if (attempt == 0) continue;
+            fprintf(stderr, "[ogsr/vita] mmap lseek failed fd=%d off=%ld len=%zu errno=%d\n", fd, (long)offset, length, errno);
             std::free(p);
             return MAP_FAILED;
         }
-        done += static_cast<size_t>(r);
+        size_t done = 0;
+        bool ok = true;
+        while (done < length)
+        {
+            const ssize_t r = read(fd, static_cast<char*>(p) + done, length - done);
+            if (r < 0 && errno == EINTR)
+                continue;
+            if (r <= 0)
+            {
+                ok = false;
+                break;
+            }
+            done += static_cast<size_t>(r);
+        }
+        if (ok)
+            return p;
+        if (attempt == 1)
+            fprintf(stderr, "[ogsr/vita] mmap read failed fd=%d off=%ld len=%zu done=%zu errno=%d\n", fd, (long)offset, length, done, errno);
     }
-    return p;
+    std::free(p);
+    return MAP_FAILED;
 }
 
 inline int munmap(void* addr, size_t /*length*/)

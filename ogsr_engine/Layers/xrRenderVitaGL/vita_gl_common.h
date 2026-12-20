@@ -10,8 +10,8 @@
 namespace VitaGL
 {
 
-// Compact 24-byte vertex format for Vita's SGX543MP4+ + Low-RAM footprint:
-// Position (12B) + UV (8B) + RGBA8 color/baked light (4B)
+// Compact 24-byte vertex format for UI, skybox & dynamic models:
+// Position (12B) + UV (8B) + RGBA8 color/lighting (4B)
 struct VitaVert
 {
     float x, y, z;
@@ -19,13 +19,28 @@ struct VitaVert
     u32   abgr; // GL_UNSIGNED_BYTE RGBA order on little-endian ARMv7
 };
 
-// Potato graphics tuning variables (console commands r_vita_*)
-extern int   g_vita_tex_max_dim;   // Max uploaded DDS mip dimension (64/128/256/512; default 256)
-extern float g_vita_draw_dist;     // World geometry draw distance in meters (default 75.0f)
-extern float g_vita_fog_start;     // Linear fog start distance (default 35.0f)
-extern float g_vita_fog_end;       // Linear fog end distance (default 75.0f)
+// 32-byte static level vertex format (uploaded to GPU VBO and freed from CPU RAM):
+// Position (12B) + Diffuse UV (8B) + Lightmap UV (8B) + RGBA8 baked vertex color/hemi (4B)
+struct VitaLevelVert
+{
+    float x, y, z;
+    float u, v;
+    float lu, lv;
+    u32   abgr;
+};
+
+// PS Vita graphics tuning variables (console commands r_vita_* — default tuned for 30+ FPS High Quality)
+extern int   g_vita_tex_max_dim;   // Max uploaded DDS mip dimension (64/128/256/512/1024; default 512)
+extern float g_vita_draw_dist;     // World geometry draw distance in meters (default 145.0f)
+extern float g_vita_fog_start;     // Linear fog start distance (default 48.0f)
+extern float g_vita_fog_end;       // Linear fog end distance (default 145.0f)
 extern int   g_vita_fps_overlay;   // Draw compact FPS + free RAM counter (default 1)
 extern int   g_vita_wireframe;     // Diagnostic wireframe toggle (default 0)
+extern int   g_vita_lightmaps;     // Hardware multitexture X-Ray baked lightmaps (default 1)
+extern int   g_vita_skybox;        // X-Ray weather DDS cubemap skybox (default 1)
+extern int   g_vita_trees;         // Render level trees/foliage with OGF_TREEDEF2 xforms (default 1)
+extern int   g_vita_dyn_lights;    // Live sun + campfire/flashlight dynamic lighting on models (default 1)
+extern int   g_vita_aniso;         // Hardware anisotropic filtering level (1..4; default 4)
 
 // Convert X-Ray BGRA (D3DCOLOR 0xAARRGGBB) to OpenGL RGBA bytes (0xAABBGGRR on LE)
 inline u32 D3DColorToGL(u32 d3d)

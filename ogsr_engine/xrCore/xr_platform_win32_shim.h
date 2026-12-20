@@ -1265,12 +1265,18 @@ inline DWORD SetFilePointer(HANDLE h, long distance, void* /*distanceHigh, unuse
     int whence = SEEK_SET;
     if (method == FILE_CURRENT) whence = SEEK_CUR;
     else if (method == FILE_END) whence = SEEK_END;
+#ifdef __vita__
+    std::lock_guard<std::mutex> lk(xr_nx_read_mutex());
+#endif
     const off_t r = lseek((int)(intptr_t)h, (off_t)distance, whence);
     return r < 0 ? INVALID_SET_FILE_POINTER : (DWORD)r;
 }
 
 inline BOOL ReadFile(HANDLE h, void* buf, DWORD toRead, DWORD* outRead, void* /*overlapped*/)
 {
+#ifdef __vita__
+    std::lock_guard<std::mutex> lk(xr_nx_read_mutex());
+#endif
     const ssize_t n = read((int)(intptr_t)h, buf, toRead);
     if (n < 0) { if (outRead) *outRead = 0; return FALSE; }
     if (outRead) *outRead = (DWORD)n;

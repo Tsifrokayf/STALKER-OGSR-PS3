@@ -685,8 +685,9 @@ static void invalid_parameter_handler(const wchar_t* expression, const wchar_t* 
 static void std_out_of_memory_handler()
 {
     struct mallinfo mi = mallinfo();
-    fprintf(stderr, "[ogsr/vita] OOM! newlib heap arena=%u MB used=%u MB free=%u MB\n",
-            (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20));
+    fprintf(stderr, "[ogsr/vita] OOM! newlib heap arena=%u MB used=%u MB free=%u MB top=%u KB chunks=%d\n",
+            (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20),
+            (unsigned)(mi.keepcost >> 10), mi.ordblks);
     fflush(stderr);
     handler_base("std: out of memory");
 }

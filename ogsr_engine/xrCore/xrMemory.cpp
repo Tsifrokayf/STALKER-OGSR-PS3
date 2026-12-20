@@ -115,10 +115,77 @@ void xrMemory::mem_compact()
         g_pSharedMemoryContainer->clean();
 }
 
+#ifdef __vita__
+#include <malloc.h>
+#include <new>
+
+static void VitaLogAllocFail(const char* kind, size_t sz, void* caller)
+{
+    const struct mallinfo mi = mallinfo();
+    fprintf(stderr, "[ogsr/vita] %s FAILED sz=%zu (%.2f MB) arena=%uM used=%uM free=%uM top=%uK chunks=%d lr=%p\n",
+            kind, sz, double(sz) / (1024.0 * 1024.0),
+            (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20),
+            (unsigned)(mi.keepcost >> 10), mi.ordblks, caller);
+    fflush(stderr);
+}
+
+void* operator new(size_t sz)
+{
+    const size_t n = sz ? sz : 1;
+    for (;;)
+    {
+        if (void* p = malloc(n))
+            return p;
+        VitaLogAllocFail("operator new", n, __builtin_return_address(0));
+        if (auto h = std::get_new_handler())
+            h();
+        else
+            throw std::bad_alloc();
+    }
+}
+
+void* operator new[](size_t sz)
+{
+    const size_t n = sz ? sz : 1;
+    for (;;)
+    {
+        if (void* p = malloc(n))
+            return p;
+        VitaLogAllocFail("operator new[]", n, __builtin_return_address(0));
+        if (auto h = std::get_new_handler())
+            h();
+        else
+            throw std::bad_alloc();
+    }
+}
+
+void* operator new(size_t sz, const std::nothrow_t&) noexcept
+{
+    void* p = malloc(sz ? sz : 1);
+    if (!p) VitaLogAllocFail("operator new(nothrow)", sz, __builtin_return_address(0));
+    return p;
+}
+
+void* operator new[](size_t sz, const std::nothrow_t&) noexcept
+{
+    void* p = malloc(sz ? sz : 1);
+    if (!p) VitaLogAllocFail("operator new[](nothrow)", sz, __builtin_return_address(0));
+    return p;
+}
+
+void operator delete(void* p) noexcept { free(p); }
+void operator delete[](void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
+void operator delete[](void* p, size_t) noexcept { free(p); }
+#endif
+
 void* xrMemory::mem_alloc(size_t size)
 {
     void* ptr = malloc(size);
-
+#ifdef __vita__
+    if (!ptr && size > 0)
+        VitaLogAllocFail("xrMemory::mem_alloc", size, __builtin_return_address(0));
+#endif
     return ptr;
 }
 

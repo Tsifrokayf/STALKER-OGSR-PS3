@@ -16,6 +16,11 @@ IC CALifeSwitchManager::CALifeSwitchManager(xrServer* server, LPCSTR section) : 
     // frame on the console (v64). Offline NPCs keep living through the abstract A-Life simulation.
     if (m_switch_distance > 80.f)
         m_switch_distance = 80.f;
+#elif defined(__vita__)
+    // PS Vita low-RAM / 3-core ARMv7: match potato fog distance (65m) so only nearby NPCs/props
+    // come online in RAM (slashes active NPC/sound/skeleton footprint by ~4x while offline A-Life still runs).
+    if (m_switch_distance > 65.f)
+        m_switch_distance = 65.f;
 #endif
     m_switch_factor = pSettings->r_float(section, "switch_factor");
     set_switch_distance(m_switch_distance);

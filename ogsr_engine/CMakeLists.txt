@@ -10,11 +10,11 @@
 # source + distro OpenSSL/protobuf). Streamline and FidelityFX are Windows-only (reported unavailable).
 cmake_minimum_required(VERSION 3.24)  # CMAKE_FIND_PACKAGE_REDIRECTS_DIR (freetype for RmlUi)
 
+project(ogsr_engine_linux CXX C)
+
 if(NOT UNIX AND NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch" AND NOT OGSR_VITA)
     message(FATAL_ERROR "ogsr_engine/CMakeLists.txt is the non-Windows port build; use the .sln on Windows.")
 endif()
-
-project(ogsr_engine_linux CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

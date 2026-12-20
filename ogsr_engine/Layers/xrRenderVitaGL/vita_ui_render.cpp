@@ -267,8 +267,12 @@ void CVitaUIRender::DrawTexturedVerts(GLuint texId, const VitaVert* verts, u32 c
     }
 
     glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor4f(1.f, 1.f, 1.f, 1.f);
     glBindTexture(GL_TEXTURE_2D, texId ? texId : GetResourceManager().GetWhiteTexture());
 
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);

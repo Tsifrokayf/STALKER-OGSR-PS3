@@ -288,7 +288,11 @@ bool save_tiled(TILE_GRID& G, const char* path, u64 key)
     const s64 dirPos = ok ? _ftelli64(f) : 0;
     ok = ok && write_all(f, dir.data(), nTiles * sizeof(TiledDirEntry)); // placeholder
 
+#ifdef __vita__
+    constexpr u32 kBatch = 4096; // 128 KB scratch on PS Vita instead of 2 MB
+#else
     constexpr u32 kBatch = 65536;
+#endif
     xr_vector<AABBNoLeafNode> scratch(kBatch);
     for (u32 i = 0; ok && i < nTiles; ++i)
     {
@@ -397,6 +401,49 @@ bool TILE_GRID::load_tile(TILE& t)
     t.state.store(TILE::S_READY, std::memory_order_release);
     resident_bytes.fetch_add((size_t)t.nb_nodes * sizeof(AABBNoLeafNode), std::memory_order_relaxed);
     touch(t);
+
+#ifdef __vita__
+    // PS Vita hard cap: keep resident CDB tile trees <= 36 MB so active Cordon tiles stay resident without CPHWorld disk thrash
+    constexpr size_t kVitaTileCap = 36u << 20;
+    if (resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap)
+    {
+        const u32 curIdx = (u32)(&t - tiles.get());
+        for (u32 pass = 0; pass < 4 && resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap; ++pass)
+        {
+            u32 victim = u32(-1);
+            u32 bestUse = u32(-1);
+            for (u32 i = 0, n = nx * nz; i < n; ++i)
+            {
+                if (i == curIdx)
+                    continue;
+                TILE& c = tiles[i];
+                if (c.state.load(std::memory_order_relaxed) != TILE::S_READY)
+                    continue;
+                const u32 u = c.last_use.load(std::memory_order_relaxed);
+                if (u < bestUse)
+                {
+                    bestUse = u;
+                    victim = i;
+                }
+            }
+            if (victim == u32(-1))
+                break;
+            TILE& v = tiles[victim];
+            if (!v.lock.try_lock())
+                break;
+            if (v.state.load(std::memory_order_relaxed) == TILE::S_READY)
+            {
+                resident_bytes.fetch_sub((size_t)v.nb_nodes * sizeof(AABBNoLeafNode), std::memory_order_relaxed);
+                v.state.store(TILE::S_EMPTY, std::memory_order_release);
+                delete[] v.nodes;
+                v.nodes = nullptr;
+                v.nb_nodes = 0;
+                stat_evictions.fetch_add(1, std::memory_order_relaxed);
+            }
+            v.lock.unlock();
+        }
+    }
+#endif
 
     const u32 n = stat_loads.fetch_add(1, std::memory_order_relaxed) + 1;
     if ((n & (n - 1)) == 0)
@@ -533,6 +580,9 @@ void TILE_GRID::preload_all(const Fvector* focus)
 
 void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, float bubble_radius, BOOL verbose)
 {
+#ifdef __vita__
+    budget_bytes = std::min(budget_bytes, size_t(36u << 20)); // keep CDB tile cache <= 36 MB on PS Vita (zero CPHWorld thrash)
+#endif
     const u32 now = tick.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!file)
         return; // no streaming source: fully resident, nothing to evict or prefetch
@@ -717,9 +767,11 @@ bool MODEL::build_tiled(const Fvector* V, size_t Vcnt, const TRI* T, size_t Tcnt
             if (!build_tile_from_ids(*G, G->tiles[c], ids))
                 failed.store(true, std::memory_order_relaxed);
         };
+#ifndef __vita__
         if (TTAPI)
             jobs.emplace_back(TTAPI->submit(job));
         else
+#endif
             job();
     }
     for (auto& j : jobs)
@@ -742,6 +794,26 @@ bool MODEL::build_tiled(const Fvector* V, size_t Vcnt, const TRI* T, size_t Tcnt
         Msg("[CDB tiles] baked %ux%u tiles (%u tris, dup %.2f%%): bin %u ms, build %u ms, save %u ms | tree %.1f MB", G->nx, G->nz, (u32)tris_count,
             totalRefs ? 100.f * float(totalRefs - tris_count) / float(tris_count) : 0.f, binMs, buildMs, timer.GetElapsed_ms(),
             G->resident_bytes.load() / (1024.f * 1024.f));
+#ifdef __vita__
+        // Immediately evict baked tile trees back to disk on PS Vita so level visuals/geometry have max LPDDR2 RAM;
+        // active tiles around the player demand-load transparently from G->file!
+        if (G->file)
+        {
+            for (u32 c = 0; c < nTiles; ++c)
+            {
+                TILE& t = G->tiles[c];
+                if (t.nodes)
+                {
+                    G->resident_bytes.fetch_sub((size_t)t.nb_nodes * sizeof(AABBNoLeafNode), std::memory_order_relaxed);
+                    t.state.store(TILE::S_EMPTY, std::memory_order_release);
+                    delete[] t.nodes;
+                    t.nodes = nullptr;
+                    t.nb_nodes = 0;
+                }
+            }
+            Msg("[CDB tiles] Vita post-bake eviction: resident tree now 0.0 MB (streaming from disk)");
+        }
+#endif
     }
     else
         Msg("![CDB tiles] baked, but save FAILED '%s' — running fully resident (no eviction)", cache_path);

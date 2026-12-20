@@ -194,6 +194,13 @@ void rt_ensure_started()
 
 void RT_Enqueue(std::function<void()> job)
 {
+#ifdef __vita__
+    // vitaGL / sceGxm is strictly single-threaded: execute render jobs inline on the main thread.
+    const u32 slot = RT::Slot();
+    RT::SetRecordSlot(slot);
+    if (job) job();
+    return;
+#endif
     rt_ensure_started();
     // The job belongs to the frame the main thread is extracting right now: it runs on the render thread with that
     // frame's slot (RT::Slot() there = tl_recSlot), whatever slot the main thread has moved on to by then.

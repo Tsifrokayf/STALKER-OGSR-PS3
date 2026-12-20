@@ -710,6 +710,11 @@ void AIHouse::BakeStart()
         Msg("[ai_house] %u house(s) from the cache in %.1f ms", u32(s_houses.size()), timer.GetElapsed_ms_total());
         return;
     }
+#ifdef __vita__
+    // PS Vita: skip full-map 595K-vertex background raycast bake (would demand-load 40+ MB of CDB tiles);
+    // AIHouse::Baked() stays false and combat falls back to lightweight live checks.
+    return;
+#endif
     // the first load of this level: on a worker, the fights read houses live meanwhile
     s_stop = false;
     s_baker = std::thread([] {

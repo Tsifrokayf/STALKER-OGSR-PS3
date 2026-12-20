@@ -82,9 +82,12 @@ if(OGSR_VITA)
         SceShaccCg_stub
         taihen_stub
         xr_vita_libc
+        -Wl,--whole-archive
         pthread
+        -Wl,--no-whole-archive
         m
     )
+    target_link_options(xr_3da PRIVATE -Wl,-u,pthread_cancel -Wl,-u,_vita_force_pthread_refs -Wl,--wrap=pthread_create)
 elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     # Xr_input.cpp is an inert stub off-MSVC: use SDL2 keyboard/mouse/gamepad/touch backend on
     # Android, iOS, macOS, and Linux (Steam Deck / PC / ARM64).

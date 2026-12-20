@@ -160,6 +160,26 @@ void ensure_video(const char* name, const char* rect_spec)
         if (c == '/')
             c = '\\';
 
+#ifdef __vita__
+    // PS Vita does not decode Theora .ogm menu clips; fall back cleanly to static S.T.A.L.K.E.R. artwork
+    {
+        string_path checkFn{};
+        if (!FS.exist(checkFn, "$game_textures$", file.c_str(), ".dds"))
+        {
+            if (FS.exist(checkFn, "$game_textures$", "intro\\intro_l01_escape", ".dds"))
+            {
+                file = "intro\\intro_l01_escape";
+                s_video_rect.set(0.f, 0.f, 0.f, 0.f);
+            }
+            else if (FS.exist(checkFn, "$game_textures$", "ui\\ui_mainmenu", ".dds"))
+            {
+                file = "ui\\ui_mainmenu";
+                s_video_rect.set(0.f, 0.f, 0.f, 0.f);
+            }
+        }
+    }
+#endif
+
     xr_delete(s_video);
     s_video = xr_new<ui_shader>();
     // ⭐The .ogm needs no special handling here: the renderer's UI shader detects
@@ -2787,7 +2807,7 @@ void show_screen(Screen s)
         break;
     case Screen::Save:
         fill_saves();
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
         if (Rml::Element* box = by_id("save-name"))
             if (auto* input = rmlui_dynamic_cast<Rml::ElementFormControlInput*>(box))
             {
@@ -2894,7 +2914,7 @@ bool build_menu()
         if (r->IsClassSet("opt"))
             r->AddEventListener(Rml::EventId::Mouseover, new RowHover(), false);
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
     // ⭐Console wording and pad glyphs, both from the markup. `data-nx-text`
     // replaces a caption on the Switch only ("Выйти в Windows" means nothing
     // there); `data-pad` puts the pad button that presses a dialog button in
@@ -2910,6 +2930,34 @@ bool build_menu()
     {
         const xr_string caption = e->GetInnerRML().c_str();
         e->SetInnerRML(("<span class=\"pad\">" + escape_rml(attr(e, "data-pad")) + "</span>" + caption).c_str());
+    }
+#endif
+
+#ifdef __vita__
+    // Patch subtitle text nodes if user copied gamedata/ui_rml from Android port
+    {
+        std::function<void(Rml::Element*)> patchVitaLabel = [&](Rml::Element* el) {
+            if (!el) return;
+            if (auto* txt = rmlui_dynamic_cast<Rml::ElementText*>(el))
+            {
+                Rml::String s = txt->GetText();
+                bool changed = false;
+                for (const char* needle : {"ANDROID PORT", "Android port", "Android Port"})
+                {
+                    const size_t pos = s.find(needle);
+                    if (pos != Rml::String::npos)
+                    {
+                        s.replace(pos, strlen(needle), "PS VITA PORT");
+                        changed = true;
+                    }
+                }
+                if (changed)
+                    txt->SetText(s);
+            }
+            for (int i = 0; i < el->GetNumChildren(); ++i)
+                patchVitaLabel(el->GetChild(i));
+        };
+        patchVitaLabel(s_menu);
     }
 #endif
 

@@ -9,9 +9,13 @@
 #include "../../xr_3da/Fmesh.h"
 #include "../../xr_3da/xrLevel.h"
 #include "../../xr_3da/bone.h"
+#include "../../xr_3da/GameMtlLib.h"
 #include "../../xr_3da/vismask.h"
 #include "../../xr_3da/XR_IOConsole.h"
 #include "../../xr_3da/xr_ioc_cmd.h"
+#include "../../xr_3da/IRenderable.h"
+#include "../../xr_3da/IGame_Level.h"
+#include "../../xrCDB/ISpatial.h"
 #include "../../Include/xrRender/Kinematics.h"
 #include "../../Include/xrRender/KinematicsAnimated.h"
 #include "../../Include/xrRender/ParticleCustom.h"
@@ -19,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <malloc.h>
 #include <string>
 #include <unordered_map>
 
@@ -74,13 +79,26 @@ bool EnsureInitialized()
     if (s_VglInited)
         return true;
 
-    // Reserve a modest LPDDR2 pool for vitaGL (24 MB) and let textures live in Vita's 128 MB CDRAM VRAM,
-    // preserving ~200+ MB LPDDR2 for X-Ray ALife, collision, LuaJIT, and OpenAL audio!
+    // Initialize vitaGL with explicit pools via vglInitWithCustomSizes (bypasses sceAppMgrGetBudgetInfo
+    // which is stubbed in Vita3K and gives deterministic memory budgets on real PS Vita hardware!):
+    //   - 4 MB legacy/scratch pool for 2D UI/fonts/RmlUi
+    //   - 12 MB LPDDR2 RAM pool for vitaGL buffers/shaders (leaves 304 MB LPDDR2 for X-Ray ALife/CDB!)
+    //   - 96 MB dedicated CDRAM VRAM pool for textures & framebuffers (out of 128 MB CDRAM)
     vglUseCachedMem(GL_TRUE);
-    vglUseExtraMem(GL_TRUE);
-    if (!vglInitExtended(0, 960, 544, 24 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
+    const GLboolean ok = vglInitWithCustomSizes(
+        4 * 1024 * 1024,
+        960, 544,
+        12 * 1024 * 1024,
+        96 * 1024 * 1024,
+        0, 0,
+        SCE_GXM_MULTISAMPLE_NONE);
+    fprintf(stderr, "[ogsr/vita] vglInitWithCustomSizes ok=%d (total RAM=%u MB, VRAM=%u MB)\n",
+            (int)ok,
+            (unsigned)(vglMemTotal(VGL_MEM_RAM) >> 20),
+            (unsigned)(vglMemTotal(VGL_MEM_VRAM) >> 20));
+    if (!ok && vglMemTotal(VGL_MEM_VRAM) == 0 && vglMemTotal(VGL_MEM_RAM) == 0)
     {
-        fprintf(stderr, "[ogsr/vita] vglInitExtended FAILED!\n");
+        fprintf(stderr, "[ogsr/vita] vglInitWithCustomSizes FAILED (no GPU pools)!\n");
         return false;
     }
 
@@ -91,8 +109,12 @@ bool EnsureInitialized()
     glEnable(GL_TEXTURE_2D);
 
     s_VglInited = true;
-    fprintf(stderr, "[ogsr/vita] vitaGL initialized (960x544, CDRAM VRAM textures, potato max_tex=%d, dist=%.0fm)\n",
-            g_vita_tex_max_dim, g_vita_draw_dist);
+    {
+        uint64_t tot = 0, freeRam = 0, freeCdram = 0;
+        xr_vita_get_mem_info(&tot, &freeRam, &freeCdram);
+        fprintf(stderr, "[ogsr/vita] vitaGL initialized (960x544, potato max_tex=%d, dist=%.0fm, freeSysRAM=%u MB, freeCDRAM=%u MB)\n",
+                g_vita_tex_max_dim, g_vita_draw_dist, (unsigned)(freeRam >> 20), (unsigned)(freeCdram >> 20));
+    }
     return true;
 }
 
@@ -413,7 +435,7 @@ public:
     BOOL IsPlaying() override { return m_Playing; }
     BOOL IsDeferredStopped() override { return !m_Playing; }
     u32 ParticlesCount() override { return 0; }
-    float GetTimeLimit() override { return 0.f; }
+    float GetTimeLimit() override { return 1.0f; } // >0 so auto-remove particles (anomalies/impacts) never assert !m_bAutoRemove
     const shared_str Name() override { return dbgName; }
     void SetHudMode(BOOL b) override { m_Hud = b; }
     BOOL GetHudMode() override { return m_Hud; }
@@ -499,45 +521,43 @@ void DecodeOGFVertices(IReader* chunk, xr_vector<VitaVert>& out)
     if (vCount == 0 || vCount > 65535)
         return;
 
-    out.resize(vCount);
     const u8* ptr = static_cast<const u8*>(chunk->pointer());
     const size_t avail = size_t(chunk->elapsed());
+    out.resize(vCount);
 
-    size_t stride = 0;
-    size_t uvOff = 0;
-    if (vType == OGF_VERTEXFORMAT_FVF_1L)      { stride = 36; uvOff = 24; } // pos(12)+norm(12)+uv(8)+matrix(4)
-    else if (vType == OGF_VERTEXFORMAT_FVF_2L) { stride = 44; uvOff = 36; } // m0(2)+m1(2)+pos(12)+norm(12)+t(4)+b(4)+w(4)+uv(8) -> actually 60B in OGF4
-    else if (vType == OGF_VERTEXFORMAT_FVF_3L) { stride = 68; uvOff = 60; }
-    else if (vType == OGF_VERTEXFORMAT_FVF_4L) { stride = 76; uvOff = 68; }
-    else                                       { stride = avail / vCount; uvOff = (stride >= 32) ? 24 : 12; }
-
-    // Exact X-Ray OGF4 skeletal vertex layouts:
-    if (vType == OGF_VERTEXFORMAT_FVF_1L && avail >= size_t(vCount) * 60)
+    // Exact X-Ray OGF4 skeletal vertex layouts (from xr_3da/bone.h)
+    if ((vType == OGF_VERTEXFORMAT_FVF_1L || vType == 1u) && avail >= size_t(vCount) * sizeof(vertBoned1W))
     {
-        // vertRenderFVF1L: pos(12) + norm(12) + T(12) + B(12) + uv(8) + matrix(4) = 60 bytes
+        const auto* src = reinterpret_cast<const vertBoned1W*>(ptr);
         for (u32 i = 0; i < vCount; ++i)
-        {
-            const u8* v = ptr + size_t(i) * 60;
-            float p[3], uv[2];
-            memcpy(p, v, 12);
-            memcpy(uv, v + 48, 8);
-            out[i] = VitaVert{p[0], p[1], p[2], uv[0], uv[1], 0xFFE0E0E0u};
-        }
+            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
         return;
     }
-    if (vType == OGF_VERTEXFORMAT_FVF_2L && avail >= size_t(vCount) * 64)
+    if ((vType == OGF_VERTEXFORMAT_FVF_2L || vType == 2u) && avail >= size_t(vCount) * sizeof(vertBoned2W))
     {
-        // vertRenderFVF2L: m0(2)+m1(2)+pos(12)+norm(12)+T(12)+B(12)+w(4)+uv(8) = 64 bytes
+        const auto* src = reinterpret_cast<const vertBoned2W*>(ptr);
         for (u32 i = 0; i < vCount; ++i)
-        {
-            const u8* v = ptr + size_t(i) * 64;
-            float p[3], uv[2];
-            memcpy(p, v + 4, 12);
-            memcpy(uv, v + 56, 8);
-            out[i] = VitaVert{p[0], p[1], p[2], uv[0], uv[1], 0xFFE0E0E0u};
-        }
+            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
         return;
     }
+    if ((vType == OGF_VERTEXFORMAT_FVF_3L || vType == 3u) && avail >= size_t(vCount) * sizeof(vertBoned3W))
+    {
+        const auto* src = reinterpret_cast<const vertBoned3W*>(ptr);
+        for (u32 i = 0; i < vCount; ++i)
+            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
+        return;
+    }
+    if ((vType == OGF_VERTEXFORMAT_FVF_4L || vType == 4u) && avail >= size_t(vCount) * sizeof(vertBoned4W))
+    {
+        const auto* src = reinterpret_cast<const vertBoned4W*>(ptr);
+        for (u32 i = 0; i < vCount; ++i)
+            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
+        return;
+    }
+
+    // Generic static OGF_VERTICES fallback (pos(12) + norm(12) + uv(8)...)
+    const size_t stride = avail / vCount;
+    const size_t uvOff = (stride >= 32) ? 24 : 12;
     if (stride >= 12 && avail >= size_t(vCount) * stride)
     {
         for (u32 i = 0; i < vCount; ++i)
@@ -574,6 +594,7 @@ public:
 
     CVitaRenderTarget        m_Target;
     xr_vector<std::string>   m_LevelTextures;
+    xr_vector<FSlideWindow>  m_LevelSWIs; // LOD0 slice per fsL_SWIS entry (cuts 5x progressive LOD overdraw!)
     xr_vector<LevelVB>       m_LevelVBs;
     xr_vector<LevelIB>       m_LevelIBs;
     xr_vector<CVitaVisual*>  m_LevelVisuals;
@@ -755,7 +776,8 @@ public:
 
         CVitaVisual* V = nullptr;
         CVitaKinematics* K = nullptr;
-        if (hdr.type == MT_SKELETON_ANIM || hdr.type == MT_SKELETON_RIGID)
+        const bool hasBones = (hdr.type == MT_SKELETON_ANIM || hdr.type == MT_SKELETON_RIGID || data->find_chunk(OGF_S_BONE_NAMES) != 0);
+        if (hasBones)
         {
             K = xr_new<CVitaKinematics>();
             V = K;
@@ -795,6 +817,37 @@ public:
             V->iBase      = gc->r_u32();
             V->iCount     = gc->r_u32();
             gc->close();
+
+            // Progressive static meshes concatenate all LOD levels in the IB: slice to a single LOD!
+            if (IReader* swc = data->open_chunk(OGF_SWICONTAINER))
+            {
+                const u32 swiId = swc->r_u32();
+                swc->close();
+                if (swiId < m_LevelSWIs.size() && m_LevelSWIs[swiId].num_tris > 0)
+                {
+                    V->iBase += m_LevelSWIs[swiId].offset;
+                    V->iCount = u32(m_LevelSWIs[swiId].num_tris) * 3u;
+                }
+            }
+            else if (IReader* swd = data->open_chunk(OGF_SWIDATA))
+            {
+                if (swd->elapsed() >= 20)
+                {
+                    swd->advance(16); // reserved[4]
+                    const u32 swCnt = swd->r_u32();
+                    if (swCnt > 0 && swd->elapsed() >= int(sizeof(FSlideWindow)))
+                    {
+                        FSlideWindow sw{};
+                        swd->r(&sw, sizeof(sw));
+                        if (sw.num_tris > 0)
+                        {
+                            V->iBase += sw.offset;
+                            V->iCount = u32(sw.num_tris) * 3u;
+                        }
+                    }
+                }
+                swd->close();
+            }
         }
         else
         {
@@ -813,6 +866,31 @@ public:
                 }
                 ic->close();
             }
+            // Slice progressive dynamic meshes to LOD0 so we don't draw 6 LODs stacked together
+            if (!V->localIndices.empty())
+            {
+                if (IReader* swd = data->open_chunk(OGF_SWIDATA))
+                {
+                    if (swd->elapsed() >= 20)
+                    {
+                        swd->advance(16);
+                        const u32 swCnt = swd->r_u32();
+                        if (swCnt > 0 && swd->elapsed() >= int(sizeof(FSlideWindow)))
+                        {
+                            FSlideWindow sw{};
+                            swd->r(&sw, sizeof(sw));
+                            const u32 ic = u32(sw.num_tris) * 3u;
+                            if (ic > 0 && sw.offset + ic <= V->localIndices.size())
+                            {
+                                xr_vector<u16> sliced(V->localIndices.begin() + sw.offset,
+                                                      V->localIndices.begin() + sw.offset + ic);
+                                V->localIndices.swap(sliced);
+                            }
+                        }
+                    }
+                    swd->close();
+                }
+            }
         }
 
         // Child visuals
@@ -827,10 +905,11 @@ public:
             ch->close();
         }
 
-        // Skeleton bones & userdata for MT_SKELETON_*
+        // Skeleton bones, hierarchy, IK physics shapes & userdata for MT_SKELETON_*
         if (K)
         {
             K->childFlags.assign(K->children.size(), true);
+            xr_vector<shared_str> parentNames;
             if (IReader* bn = data->open_chunk(OGF_S_BONE_NAMES))
             {
                 const u32 count = bn->r_u32();
@@ -838,6 +917,7 @@ public:
                 K->boneInstances.reserve(count);
                 K->boneData.reserve(count);
                 K->boneBoxes.reserve(count);
+                parentNames.reserve(count);
                 for (u32 b = 0; b < count && !bn->eof(); ++b)
                 {
                     string256 bname{}, pname{};
@@ -848,22 +928,91 @@ public:
                         bn->r(&obb, sizeof(Fobb));
 
                     K->boneNames.emplace_back(bname);
+                    parentNames.emplace_back(pname);
                     CBoneInstance bi{};
                     bi.construct();
                     K->boneInstances.push_back(bi);
                     auto* bd = xr_new<CBoneData>(u16(b));
                     bd->name = bname;
+                    bd->obb = obb;
                     K->boneData.push_back(bd);
                     K->boneBoxes.push_back(obb);
                 }
                 bn->close();
             }
+
+            // Wire bone parent-child hierarchy & rootBone
+            K->rootBone = 0;
+            for (u32 b = 0; b < K->boneData.size(); ++b)
+            {
+                const char* pn = (b < parentNames.size() && parentNames[b].c_str()) ? parentNames[b].c_str() : "";
+                if (!pn[0])
+                {
+                    K->rootBone = u16(b);
+                    K->boneData[b]->SetParentID(BI_NONE);
+                }
+                else
+                {
+                    const u16 pid = K->LL_BoneID(pn);
+                    if (pid != BI_NONE && pid < K->boneData.size())
+                    {
+                        K->boneData[pid]->children.push_back(K->boneData[b]);
+                        K->boneData[b]->SetParentID(pid);
+                    }
+                    else
+                    {
+                        K->boneData[b]->SetParentID(BI_NONE);
+                    }
+                }
+            }
+
             if (IReader* ud = data->open_chunk(OGF_S_USERDATA))
             {
                 K->userData = xr_new<CInifile>(ud, FS.get_path("$game_config$")->m_Path);
                 ud->close();
             }
+
+            // Parse real OGF_S_IKDATA so ODE physics (PHShell / ragdolls / props / doors) get exact bone shapes & mass!
+            if (IReader* ikd = data->open_chunk(OGF_S_IKDATA))
+            {
+                for (CBoneData* B : K->boneData)
+                {
+                    if (ikd->eof()) break;
+                    const u16 vers = static_cast<u16>(ikd->r_u32());
+                    ikd->r_stringZ(B->game_mtl_name);
+                    B->game_mtl_idx = GMLib.GetMaterialIdx(B->game_mtl_name.c_str());
+                    ikd->r(&B->shape, sizeof(SBoneShape));
+                    B->IK_data.Import(*ikd, vers);
+                    ikd->r_fvector3(B->rotation);
+                    ikd->r_fvector3(B->position);
+                    B->bind_transform.setXYZi(B->rotation);
+                    B->bind_transform.translate_over(B->position);
+                    B->mass = ikd->r_float();
+                    ikd->r_fvector3(B->center_of_mass);
+                }
+                ikd->close();
+                if (!K->boneData.empty() && K->rootBone < K->boneData.size())
+                {
+                    K->boneData[K->rootBone]->CalculateM2B(Fidentity);
+                    for (size_t i = 0; i < K->boneData.size() && i < K->boneInstances.size(); ++i)
+                        K->boneInstances[i].mTransform.invert(K->boneData[i]->m2b_transform);
+                }
+            }
+
             K->EnsureAtLeastOneBone();
+            // Safety fallback: ensure root bone always has a valid physics shape so PHShell never asserts on stub models
+            if (K->rootBone < K->boneData.size())
+            {
+                CBoneData* rb = K->boneData[K->rootBone];
+                if (rb->shape.type == SBoneShape::stNone)
+                {
+                    rb->shape.type = SBoneShape::stBox;
+                    rb->shape.box.m_rotate.identity();
+                    rb->shape.box.m_translate.set(0.f, 0.f, 0.f);
+                    rb->shape.box.m_halfsize.set(0.25f, 0.25f, 0.25f);
+                    if (rb->mass <= 0.f) rb->mass = 10.f;
+                }
+            }
         }
 
         return V;
@@ -895,6 +1044,30 @@ public:
                 }
             }
             sh->close();
+        }
+
+        // 1b. Parse fsL_SWIS (sliding window LOD ranges so progressive meshes draw 1 LOD instead of all 6!)
+        m_LevelSWIs.clear();
+        if (IReader* swis = fs->open_chunk(fsL_SWIS))
+        {
+            const u32 itemCount = swis->r_u32();
+            m_LevelSWIs.resize(itemCount);
+            for (u32 c = 0; c < itemCount && !swis->eof(); ++c)
+            {
+                swis->advance(16); // reserved[4]
+                const u32 swCnt = swis->r_u32();
+                FSlideWindow best{};
+                for (u32 k = 0; k < swCnt && swis->elapsed() >= int(sizeof(FSlideWindow)); ++k)
+                {
+                    FSlideWindow tmp{};
+                    swis->r(&tmp, sizeof(tmp));
+                    // Pick LOD0 (or LOD1 on very dense meshes >1200 tris for Vita SGX speed)
+                    if (k == 0 || (k == 1 && best.num_tris > 1200 && tmp.num_tris >= 200))
+                        best = tmp;
+                }
+                m_LevelSWIs[c] = best;
+            }
+            swis->close();
         }
 
         // 2. Load level.geom (VBs & IBs straight into Vita GPU memory)
@@ -929,6 +1102,7 @@ public:
             xr_delete(V);
         m_LevelVisuals.clear();
         m_LevelTextures.clear();
+        m_LevelSWIs.clear();
 
         if (IsInitialized())
         {
@@ -983,9 +1157,18 @@ public:
         if (!name || !name[0])
             return xr_new<CVitaVisual>();
 
+        string_path clean{};
+        xr_strcpy(clean, sizeof(clean), name);
+        for (char* p = clean; *p; ++p)
+            if (*p == '/') *p = '\\';
+        xr_strlwr(clean);
+        if (!strext(clean))
+            strcat_s(clean, ".ogf");
+
         string_path fn{};
-        if (!FS.exist(fn, "$game_meshes$", name, ".ogf") && !FS.exist(fn, "$level$", name, ".ogf"))
+        if (!FS.exist(fn, "$level$", clean) && !FS.exist(fn, "$game_meshes$", clean))
         {
+            Msg("! [VitaGL] model_Create: missing visual '%s' (clean='%s')", name, clean);
             auto* stub = xr_new<CVitaKinematics>();
             stub->dbgName = name;
             stub->EnsureAtLeastOneBone();
@@ -1030,7 +1213,31 @@ public:
 
     void Calculate() override
     {
-        ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+        m_DynQueue.clear();
+        Fmatrix fullT = Device.mFullTransform;
+        ViewBase.CreateFromMatrix(fullT, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+
+        // Collect visible dynamic objects (Sidorovich, stalkers, mutants, doors, weapons, props)
+        if (!g_pGameLevel || !g_SpatialSpace)
+            return;
+
+        static xr_vector<ISpatial*> s_lstRenderables;
+        s_lstRenderables.clear();
+        g_SpatialSpace->q_frustum(s_lstRenderables, 0, STYPE_RENDERABLE, ViewBase);
+
+        const Fvector& camPos = Device.vCameraPosition;
+        const float maxDistSq = g_vita_draw_dist * g_vita_draw_dist;
+        for (ISpatial* sp : s_lstRenderables)
+        {
+            if (!sp) continue;
+            const float dSq = camPos.distance_to_sqr(sp->spatial.sphere.P);
+            const float r = g_vita_draw_dist + sp->spatial.sphere.R;
+            if (dSq > r * r)
+                continue;
+            if (IRenderable* rObj = sp->dcast_Renderable())
+                rObj->renderable_Render(0u, rObj);
+        }
+        (void)maxDistSq;
     }
 
     void DrawLocalVisual(CVitaVisual* V)
@@ -1064,8 +1271,12 @@ public:
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         glEnable(GL_CULL_FACE);
+        glFrontFace(GL_CW); // X-Ray uses left-handed CW front faces
         glCullFace(GL_BACK);
         glEnable(GL_TEXTURE_2D);
+        glEnable(GL_ALPHA_TEST);
+        glAlphaFunc(GL_GREATER, 0.45f); // Crisp alpha cutouts for wire fences, bunker grates & foliage
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 
         // Convert X-Ray Direct3D clip-space Z [0..1] to OpenGL [-1..1]
         Fmatrix projGL = Device.mProject;
@@ -1098,6 +1309,7 @@ public:
         const Fvector& camPos = Device.vCameraPosition;
         const float maxDistSq = g_vita_draw_dist * g_vita_draw_dist;
         int boundVb = -1;
+        u32 boundVBase = u32(-1);
         int boundIb = -1;
         GLuint boundTex = 0;
 
@@ -1117,13 +1329,18 @@ public:
             const GLuint ibo = m_LevelIBs[V->levelIbIdx].ibo;
             if (!vbo || !ibo) continue;
 
-            if (boundVb != V->levelVbIdx)
+            if (boundVb != V->levelVbIdx || boundVBase != V->vBase)
             {
-                glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), (const void*)(uintptr_t)offsetof(VitaVert, x));
-                glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)(uintptr_t)offsetof(VitaVert, u));
-                glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), (const void*)(uintptr_t)offsetof(VitaVert, abgr));
-                boundVb = V->levelVbIdx;
+                if (boundVb != V->levelVbIdx)
+                {
+                    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                    boundVb = V->levelVbIdx;
+                }
+                const uintptr_t baseOff = uintptr_t(V->vBase) * sizeof(VitaVert);
+                glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, x)));
+                glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, u)));
+                glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, abgr)));
+                boundVBase = V->vBase;
             }
             if (boundIb != V->levelIbIdx)
             {
@@ -1148,13 +1365,16 @@ public:
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
         // 2. Dynamic Models Pass (NPCs, props, weapons)
+        const u32 dynCount = (u32)m_DynQueue.size();
         for (const auto& item : m_DynQueue)
         {
             if (!item.visual) continue;
+            if (item.hudMode) glDepthRange(0.0, 0.05);
             Fmatrix mv;
             mv.mul_43(Device.mView, item.xform);
             glLoadMatrixf(&mv.m[0][0]);
             DrawLocalVisual(item.visual);
+            if (item.hudMode) glDepthRange(0.0, 1.0);
         }
         m_DynQueue.clear();
 
@@ -1162,7 +1382,22 @@ public:
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
         glDisable(GL_FOG);
+        glDisable(GL_ALPHA_TEST);
+        glFrontFace(GL_CCW);
         glDisable(GL_CULL_FACE);
+
+        if (!m_StaticDrawList.empty())
+        {
+            static u32 s_worldFrames = 0;
+            ++s_worldFrames;
+            if (s_worldFrames == 1 || s_worldFrames == 30 || s_worldFrames == 120)
+            {
+                fprintf(stderr, "[ogsr/vita] WORLD 3D frame #%u: staticList=%u dyn=%u DC=%u TRI=%u cam=(%.1f,%.1f,%.1f) glErr=0x%X\n",
+                        s_worldFrames, (u32)m_StaticDrawList.size(), dynCount, m_LastDrawCalls, m_LastTris,
+                        camPos.x, camPos.y, camPos.z, (unsigned)glGetError());
+                fflush(stderr);
+            }
+        }
     }
 
     void AfterWorldRender() override {}
@@ -1219,14 +1454,26 @@ public:
             }
             uint64_t tot = 0, freeRam = 0, freeCdram = 0;
             xr_vita_get_mem_info(&tot, &freeRam, &freeCdram);
+            const struct mallinfo mi = mallinfo();
+            const unsigned freeHeapMB = (unsigned)((size_t(mi.fordblks) + size_t(freeRam)) >> 20);
+            u32 texBytes = 0, texCnt = 0;
+            GetResourceManager().GetMemoryUsage(texBytes, texCnt);
             char hud[128];
-            snprintf(hud, sizeof(hud), "VITA FPS:%.0f DC:%u TRI:%uK RAM:%uM VRAM:%uM",
+            snprintf(hud, sizeof(hud), "VITA FPS:%.0f DC:%u TRI:%uK FREE:%uM TEX:%uM",
                      s_Fps, m_LastDrawCalls, m_LastTris / 1000u,
-                     (unsigned)(freeRam >> 20), (unsigned)(freeCdram >> 20));
+                     freeHeapMB, (unsigned)(texBytes >> 20));
             DrawOverlayText(8.f, 8.f, 1.5f, 0xFF66FFAAu, hud);
         }
 
         vglSwapBuffers(GL_FALSE);
+        static u32 s_SwapCount = 0;
+        if (++s_SwapCount == 1 || s_SwapCount == 30)
+        {
+            u32 tBytes = 0, tCnt = 0;
+            GetResourceManager().GetMemoryUsage(tBytes, tCnt);
+            fprintf(stderr, "[ogsr/vita] swap #%u ok (textures=%u, %u KB, glErr=0x%x)\n",
+                    s_SwapCount, tCnt, tBytes >> 10, (unsigned)glGetError());
+        }
         m_InFrame = false;
     }
 
@@ -1292,6 +1539,43 @@ void                 DestroyVitaDeviceRender(IRenderDeviceRender* p) { xr_delete
 
 } // namespace VitaGL
 
+// luabind global allocator hook (mirrors xrRenderVulkan/vk_engine_stubs.cpp; without this
+// luabind::allocator stays nullptr and crashes in class_exporter<Fvector>::script_register).
+namespace luabind
+{
+typedef void* memory_allocation_function_parameter;
+typedef void*(__cdecl* memory_allocation_function_pointer)(memory_allocation_function_parameter, void const*, size_t);
+extern memory_allocation_function_pointer allocator;
+extern memory_allocation_function_parameter allocator_parameter;
+} // namespace luabind
+
+static void* __cdecl vita_luabind_allocator(luabind::memory_allocation_function_parameter,
+                                            const void* pointer, size_t const size)
+{
+    if (!size)
+    {
+        void* p = const_cast<void*>(pointer);
+        xr_free(p);
+        return nullptr;
+    }
+    if (!pointer)
+        return Memory.mem_alloc(size);
+    return Memory.mem_realloc(const_cast<void*>(pointer), size);
+}
+
+namespace
+{
+struct VitaLuabindAllocatorInstaller
+{
+    VitaLuabindAllocatorInstaller()
+    {
+        luabind::allocator = &vita_luabind_allocator;
+        luabind::allocator_parameter = nullptr;
+    }
+};
+VitaLuabindAllocatorInstaller g_VitaLuabindAllocatorInstaller;
+} // namespace
+
 // Globals & helper entry points referenced by xr_3da / xrGame / xrCore
 struct ImDrawData;
 bool     RESET_SECTORS_HACK = false;
@@ -1305,6 +1589,8 @@ void ImGui_Backend_RenderDrawData(ImDrawData*) {}
 // EngineAPI entry point — replaces Vulkan's AttachRender() on PS Vita
 void AttachRender()
 {
+    luabind::allocator = &vita_luabind_allocator;
+    luabind::allocator_parameter = nullptr;
     ::Render        = &VitaGL::g_VitaRender;
     ::RenderFactory = &VitaGL::GetRenderFactory();
     ::UIRender      = &VitaGL::GetUIRender();

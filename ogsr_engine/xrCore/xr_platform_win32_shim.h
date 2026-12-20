@@ -150,7 +150,12 @@ struct xr_ppath
         }
 #endif
         for (size_t i = 0; p && p[i] && out < sizeof(s) - 1; ++i)
-            s[out++] = p[i] == '\\' ? '/' : p[i];
+        {
+            char c = (p[i] == '\\') ? '/' : p[i];
+            if (c == '/' && out > 0 && s[out - 1] == '/')
+                continue;
+            s[out++] = c;
+        }
         s[out] = 0;
     }
     operator const char*() const { return s; }
@@ -507,7 +512,21 @@ inline HMODULE GetModuleHandle(const char*) { return nullptr; }
 #define GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT 0x00000002
 #define GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS 0x00000004
 inline BOOL GetModuleHandleExA(DWORD, LPCSTR, HMODULE* out) { if (out) *out = nullptr; return TRUE; }
-inline DWORD GetModuleFileNameA(HMODULE, char* buf, DWORD size) { if (buf && size) buf[0] = 0; return 0; }
+inline DWORD GetModuleFileNameA(HMODULE, char* buf, DWORD size)
+{
+#ifdef __vita__
+    if (buf && size)
+    {
+        strncpy(buf, "ux0:data/stalker_ogsr\\bin\\xr_3da", size - 1);
+        buf[size - 1] = 0;
+        return (DWORD)strlen(buf);
+    }
+    return 0;
+#else
+    if (buf && size) buf[0] = 0;
+    return 0;
+#endif
+}
 inline BOOL SetForegroundWindow(HWND) { return TRUE; }
 
 struct MSG { HWND hwnd; UINT message; WPARAM wParam; LPARAM lParam; };
@@ -1291,8 +1310,18 @@ inline void* MapViewOfFile(HANDLE mapHandle, DWORD /*access*/, DWORD offsetHigh,
 
 inline DWORD GetCurrentDirectory(DWORD size, char* buf)
 {
+#ifdef __vita__
+    if (buf && size)
+    {
+        strncpy(buf, "ux0:data/stalker_ogsr", size - 1);
+        buf[size - 1] = 0;
+        return (DWORD)strlen(buf);
+    }
+    return 0;
+#else
     if (!getcwd(buf, size)) { if (size) buf[0] = 0; return 0; }
     return (DWORD)strlen(buf);
+#endif
 }
 
 // _stat/_unlink -- MSVC CRT names for the POSIX stat()/unlink() this codebase

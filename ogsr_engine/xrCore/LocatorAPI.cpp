@@ -415,7 +415,7 @@ bool is_file_exists(const char* _path)
 {
     struct stat file_info;
 
-    if (stat(_path, &file_info) == 0 && file_info.st_mode & S_IFREG)
+    if (stat(XR_OSPATH(_path), &file_info) == 0 && file_info.st_mode & S_IFREG)
     {
         return true;
     }
@@ -427,7 +427,7 @@ bool is_dir_exists(const char* _path)
 {
     struct stat file_info;
 
-    if (stat(_path, &file_info) == 0 && file_info.st_mode & S_IFDIR)
+    if (stat(XR_OSPATH(_path), &file_info) == 0 && file_info.st_mode & S_IFDIR)
     {
         return true;
     }
@@ -461,7 +461,7 @@ bool ignore_path(const char* _path) // _path can be a file or a folder
 {
     struct stat file_info;
 
-    if (stat(_path, &file_info) == 0)
+    if (stat(XR_OSPATH(_path), &file_info) == 0)
 {
         return false;
     }
@@ -664,7 +664,11 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR fs_name)
         }
         else
         {
+#ifdef __vita__
+            append_path(fsgame::fs_root, "ux0:data/stalker_ogsr\\", nullptr, FALSE);
+#else
             append_path(fsgame::fs_root, "", nullptr, FALSE);
+#endif
         }
 
         Msg("using fs-ltx: [%s]", fs_ltx);

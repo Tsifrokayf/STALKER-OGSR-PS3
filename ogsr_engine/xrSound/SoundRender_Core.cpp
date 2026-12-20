@@ -145,7 +145,13 @@ void CSoundRender_Core::_initialize(int stage)
 
     // Cache
     cache_bytes_per_line = (sdef_target_block / 8) * 352800 / 1000;
+#ifdef __vita__
+    // PS Vita low-RAM mode: CSoundRender_Cache doubles _total_kb_approx, so 2 MB -> 4 MB real cache (saves ~60 MB!)
+    const int vitaCacheMB = std::min(psSoundCacheSizeMB, 2);
+    cache.initialize(vitaCacheMB * 1024, cache_bytes_per_line);
+#else
     cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
+#endif
 }
 
 extern xr_vector<u8> g_target_temp_data;
@@ -259,7 +265,12 @@ void CSoundRender_Core::env_save_all() const
 void CSoundRender_Core::_restart()
 {
     cache.destroy();
+#ifdef __vita__
+    const int vitaCacheMB = std::min(psSoundCacheSizeMB, 2);
+    cache.initialize(vitaCacheMB * 1024, cache_bytes_per_line);
+#else
     cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
+#endif
 
     env_apply();
 }

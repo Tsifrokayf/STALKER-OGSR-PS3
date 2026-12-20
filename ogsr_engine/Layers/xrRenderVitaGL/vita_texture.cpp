@@ -249,7 +249,34 @@ void CVitaTexture::Load(const char* Name)
     string_path fn{};
     if (!FS.exist(fn, "$game_textures$", norm.c_str(), ".dds"))
     {
-        if (!FS.exist(fn, "$level$", norm.c_str(), ".dds"))
+        // Support X-Ray .seq animated texture lists (pick first valid frame .dds)
+        string_path seqFn{};
+        if (FS.exist(seqFn, "$game_textures$", norm.c_str(), ".seq"))
+        {
+            if (IReader* S = FS.r_open(seqFn))
+            {
+                string256 line{};
+                while (!S->eof())
+                {
+                    S->r_string(line, sizeof(line));
+                    char* p = line;
+                    while (*p == ' ' || *p == '\t') ++p;
+                    if (!*p || (*p >= '0' && *p <= '9')) continue; // skip FPS number line
+                    std::string first = NormalizeTexName(p);
+                    if (!first.empty() && FS.exist(fn, "$game_textures$", first.c_str(), ".dds"))
+                        break;
+                }
+                FS.r_close(S);
+            }
+        }
+        // Static backdrop fallback for .ogm main menu videos (saves CPU/RAM on Vita)
+        if (!fn[0] && (norm.find("ui_mm_main_back") != std::string::npos || FS.exist(seqFn, "$game_textures$", norm.c_str(), ".ogm")))
+        {
+            if (!FS.exist(fn, "$game_textures$", "intro\\intro_l01_escape", ".dds"))
+                if (!FS.exist(fn, "$game_textures$", "ui\\ui_mainmenu", ".dds"))
+                    FS.exist(fn, "$game_textures$", "ui\\ui_load", ".dds");
+        }
+        if (!fn[0] && !FS.exist(fn, "$level$", norm.c_str(), ".dds"))
             return;
     }
 

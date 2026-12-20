@@ -691,7 +691,11 @@ void spawn_prefetch_list_dump()
 #include <string_view>
 #include <unordered_set>
 
+#ifdef __vita__
+int g_spawn_prefetch_mb = 0; // PS Vita: disable 48 MB background file cache (stalker_animation.omf alone is 30 MB)
+#else
 int g_spawn_prefetch_mb = 48;
+#endif
 int g_spawn_prefetch_margin = 60;
 
 namespace

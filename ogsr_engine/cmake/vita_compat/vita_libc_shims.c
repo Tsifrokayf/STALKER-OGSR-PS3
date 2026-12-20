@@ -23,9 +23,56 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
-/* Reserve 200 MB for newlib heap (leaves LPDDR2 headroom for vitaGL buffers + thread stacks,
- * while vitaGL puts textures in Vita's dedicated 128 MB CDRAM VRAM; ATTRIBUTE2=12 unlocks +109 MB). */
-unsigned int _newlib_heap_size_user = 200u * 1024u * 1024u;
+/* Reserve 296 MB for newlib heap + 2 MB main thread stack (ATTRIBUTE2=12 unlocks ~335 MB usable LPDDR2,
+ * leaving ~27 MB SysRAM for 768 KB worker stacks, Vita OS, and vitaGL's 12 MB RAM pool!). */
+unsigned int _newlib_heap_size_user = 296u * 1024u * 1024u;
+unsigned int sceUserMainThreadStackSize = 2u * 1024u * 1024u;
+
+/* Ensure every pthread / std::thread worker gets at least 768 KB stack (VitaSDK defaults to 64 KB,
+ * which overflows on xrServer::SendUpdatesToAll()'s 25 KB NET_Packet frame + Lua/ODE recursion!). */
+extern int __real_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg);
+int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg)
+{
+    const size_t kMinStack = 768u * 1024u;
+    pthread_attr_t na;
+    size_t sz = 0;
+    if (a)
+    {
+        na = *a;
+        pthread_attr_getstacksize(&na, &sz);
+    }
+    else
+    {
+        pthread_attr_init(&na);
+    }
+    if (sz < kMinStack)
+        pthread_attr_setstacksize(&na, kMinStack);
+    int rc = __real_pthread_create(t, &na, fn, arg);
+    if (!a)
+        pthread_attr_destroy(&na);
+    return rc;
+}
+
+/* Force-keep libpthread core symbols so GCC libstdc++ __gthread_active_p() (which tests weak
+ * &pthread_cancel) ALWAYS returns 1 under static linking + --gc-sections! */
+void* const _vita_force_pthread_refs[] __attribute__((used)) = {
+    (void*)&pthread_cancel,
+    (void*)&pthread_create,
+    (void*)&pthread_join,
+    (void*)&pthread_detach,
+    (void*)&pthread_once,
+    (void*)&pthread_key_create,
+    (void*)&pthread_getspecific,
+    (void*)&pthread_setspecific,
+    (void*)&pthread_mutex_init,
+    (void*)&pthread_mutex_lock,
+    (void*)&pthread_mutex_unlock,
+    (void*)&pthread_cond_init,
+    (void*)&pthread_cond_wait,
+    (void*)&pthread_cond_signal,
+    (void*)&pthread_cond_broadcast,
+    (void*)&pthread_rwlock_init,
+};
 
 /* ---- Timing / IO telemetry stubs (used by xr_platform_nx_mman.h) ---- */
 unsigned long long xr_nx_ticks(void)

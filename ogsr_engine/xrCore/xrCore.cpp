@@ -75,10 +75,14 @@ void xrCore::_initialize(LPCSTR _ApplicationName, LogCallback cb, BOOL init_fs,
         }
         else
         {
+#ifdef __vita__
+            strcpy_s(ApplicationPath, "ux0:data/stalker_ogsr\\bin\\");
+#else
             string_path fn, dr, di;
             GetModuleFileName(nullptr, fn, sizeof(fn));
             _splitpath(fn, dr, di, nullptr, nullptr);
             strconcat(sizeof(ApplicationPath), ApplicationPath, dr, di);
+#endif
         }
 
         // User/Comp Name
@@ -137,6 +141,9 @@ void xrCore::_initialize(LPCSTR _ApplicationName, LogCallback cb, BOOL init_fs,
         Log("[" _CRT_STRINGIZE_(_MSC_FULL_VER) "]: [" _CRT_STRINGIZE(_MSC_FULL_VER) "], [" _CRT_STRINGIZE_(_MSVC_LANG) "]: [" _CRT_STRINGIZE(_MSVC_LANG) "]");
 #endif // _MSC_VER
 
+#ifdef __vita__
+        strcpy_s(WorkingPath, "ux0:data/stalker_ogsr");
+#endif
         Msg("Working Directory: [%s]", WorkingPath);
         Msg("CommandLine: [%s]", Core.Params);
     }

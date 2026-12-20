@@ -680,7 +680,19 @@ static void invalid_parameter_handler(const wchar_t* expression, const wchar_t* 
 }
 #endif
 
+#ifdef __vita__
+#include <malloc.h>
+static void std_out_of_memory_handler()
+{
+    struct mallinfo mi = mallinfo();
+    fprintf(stderr, "[ogsr/vita] OOM! newlib heap arena=%u MB used=%u MB free=%u MB\n",
+            (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20));
+    fflush(stderr);
+    handler_base("std: out of memory");
+}
+#else
 static void std_out_of_memory_handler() { handler_base("std: out of memory"); }
+#endif
 
 static void pure_call_handler() { handler_base("pure virtual function call"); }
 

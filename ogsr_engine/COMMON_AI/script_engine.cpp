@@ -151,6 +151,20 @@ void CScriptEngine::init()
     extern void export_classes(lua_State * L);
     export_classes(LSVM); //Тут регистрируются все движковые функции, импортированные в скрипты
     luaL_openlibs(LSVM); //Инициализация функций LuaJIT
+#ifdef __vita__
+    // Restore Lua 5.0/5.1 compatibility globals expected by SoC/OGSR scripts (stock VitaSDK libluajit-5.1.a
+    // is built with Lua 5.2 compat which removes string.gfind, math.mod, table.getn/foreach/foreachi).
+    luaL_dostring(LSVM,
+        "if not string.gfind then string.gfind = string.gmatch end "
+        "if not math.mod then math.mod = math.fmod end "
+        "if not table.getn then table.getn = function(t) return #t end end "
+        "if not table.setn then table.setn = function() end end "
+        "if not table.foreach then table.foreach = function(t, f) for k, v in pairs(t) do local r = f(k, v) if r ~= nil then return r end end end end "
+        "if not table.foreachi then table.foreachi = function(t, f) for i = 1, #t do local r = f(i, t[i]) if r ~= nil then return r end end end end "
+        "if not unpack and table.unpack then unpack = table.unpack end "
+        "if not loadstring and load then loadstring = load end"
+    );
+#endif
 #ifdef __SWITCH__
     // LuaJIT is built without FFI here (interpreter only, see LuaJIT/src/CMakeLists.txt), but the stock
     // _g.script does FFI = require('ffi'). Give it a module whose every member raises a normal Lua error,
@@ -572,11 +586,101 @@ void CScriptEngine::script_log(ScriptStorage::ELuaMessageType tLuaMessageType, c
 {
 }
 
+#ifdef __vita__
+// Stock VitaSDK libluajit-5.1.a lacks OGSR's +RvP lj_lex.c patch allowing C-style // and /* */ comments
+// in .script files. Translate them in-place (preserving exact byte length and line numbers) before luaL_loadbuffer.
+static std::string vita_strip_c_comments(std::string_view src)
+{
+    std::string out(src.data(), src.size());
+    const size_t n = out.size();
+    size_t i = 0;
+    auto match_long_open = [&](size_t pos, size_t& eqs) -> bool {
+        if (pos >= n || out[pos] != '[') return false;
+        size_t j = pos + 1;
+        while (j < n && out[j] == '=') ++j;
+        if (j < n && out[j] == '[') { eqs = j - (pos + 1); return true; }
+        return false;
+    };
+    auto skip_long = [&](size_t pos, size_t eqs) -> size_t {
+        size_t j = pos + 2 + eqs;
+        while (j < n) {
+            if (out[j] == ']') {
+                size_t k = j + 1;
+                while (k < n && k - (j + 1) < eqs && out[k] == '=') ++k;
+                if (k - (j + 1) == eqs && k < n && out[k] == ']') return k + 1;
+            }
+            ++j;
+        }
+        return n;
+    };
+    while (i < n)
+    {
+        char c = out[i];
+        if (c == '"' || c == '\'')
+        {
+            char q = c;
+            ++i;
+            while (i < n && out[i] != q) { if (out[i] == '\\' && i + 1 < n) ++i; ++i; }
+            if (i < n) ++i;
+        }
+        else if (c == '-' && i + 1 < n && out[i + 1] == '-')
+        {
+            i += 2;
+            size_t eqs = 0;
+            if (match_long_open(i, eqs)) i = skip_long(i, eqs);
+            else { while (i < n && out[i] != '\n') ++i; }
+        }
+        else if (c == '[')
+        {
+            size_t eqs = 0;
+            if (match_long_open(i, eqs)) i = skip_long(i, eqs);
+            else ++i;
+        }
+        else if (c == '/' && i + 1 < n && out[i + 1] == '/')
+        {
+            out[i] = '-';
+            out[i + 1] = '-';
+            i += 2;
+            while (i < n && out[i] != '\n') ++i;
+        }
+        else if (c == '/' && i + 1 < n && out[i + 1] == '*')
+        {
+            out[i] = ' ';
+            out[i + 1] = ' ';
+            i += 2;
+            while (i < n)
+            {
+                if (out[i] == '*' && i + 1 < n && out[i + 1] == '/')
+                {
+                    out[i] = ' ';
+                    out[i + 1] = ' ';
+                    i += 2;
+                    break;
+                }
+                if (out[i] != '\n' && out[i] != '\r')
+                    out[i] = ' ';
+                ++i;
+            }
+        }
+        else
+        {
+            ++i;
+        }
+    }
+    return out;
+}
+#endif
+
 bool CScriptEngine::load_buffer(lua_State* L, const char* caBuffer, size_t tSize, const char* caScriptName,
                                  const char* caNameSpaceName) // KRodin: эта функция форматирует содержимое скрипта используя FILE_HEADER и после этого загружает его в lua
 {
     int l_iErrorCode = 0;
+#ifdef __vita__
+    const std::string vita_clean = vita_strip_c_comments(std::string_view{caBuffer, tSize});
+    const std::string_view strbuf{vita_clean};
+#else
     const std::string_view strbuf{caBuffer, tSize};
+#endif
     if (strcmp(GlobalNamespace, caNameSpaceName)) // Все скрипты кроме _G
     {
         // KRodin: обращаться к _G только с большой буквы! Иначе он загрузится ещё раз и это неизвестно к чему приведёт!

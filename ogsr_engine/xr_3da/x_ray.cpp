@@ -351,15 +351,20 @@ void Startup()
     // Main cycle
     Memory.mem_usage();
 
-#if defined(__SWITCH__) || defined(__ANDROID__)
-    // Horizon has no window messages: nothing ever calls OnWM_Activate, so b_is_Active stays FALSE and
-    // on_idle() skips ALL rendering and Sleep(1)s instead -- a live swapchain, ~850 loops/s, black screen
-    // (measured 30-09 with the main-thread sampler: message_loop -> on_idle -> Sleep).
-    // Android (SDL window, no WM_ACTIVATE either): the same black screen, 14-10 on the OnePlus 12.
+#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__)
+    // Horizon / Android / PS Vita have no WM_ACTIVATE: nothing ever calls OnWM_Activate, so b_is_Active stays FALSE and
+    // on_idle() skips ALL rendering and Sleep(1)s instead -- a live swapchain, black screen!
     Device.b_is_Active = TRUE;
 #endif
 
     Device.Run();
+
+#ifdef __vita__
+    Msg("[vita] quit requested -> exiting process");
+    LogFlushNow();
+    fflush(stderr);
+    _exit(0);
+#endif
 
 #ifdef __SWITCH__
     // Quit from the main menu: the message loop has ended. A full teardown never ran on this platform (worker threads, SDL,

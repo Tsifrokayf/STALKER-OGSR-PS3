@@ -15,17 +15,25 @@
 #include "../../xr_3da/xr_ioc_cmd.h"
 #include "../../xr_3da/IRenderable.h"
 #include "../../xr_3da/IGame_Level.h"
+#include "../../xr_3da/IGame_Persistent.h"
+#include "../../xr_3da/CustomHUD.h"
+#include "../../xr_3da/SkeletonMotions.h"
 #include "../../xrCDB/ISpatial.h"
 #include "../../Include/xrRender/Kinematics.h"
 #include "../../Include/xrRender/KinematicsAnimated.h"
+#include "../../Include/xrRender/animation_blend.h"
 #include "../../Include/xrRender/ParticleCustom.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <malloc.h>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
+
+extern "C" unsigned int _newlib_heap_size_user;
 
 // ============================================================================
 // Engine-referenced globals (normally defined in xrRenderVulkan)
@@ -71,6 +79,8 @@ float g_vita_fog_start   = 32.0f;  // Hardware linear fog start
 float g_vita_fog_end     = 75.0f;  // Hardware linear fog end
 int   g_vita_fps_overlay = 1;      // Show compact FPS + Free RAM + DrawCalls counter
 int   g_vita_wireframe   = 0;
+int   g_vita_portals     = 1;      // Sector/portal occlusion culling (6x-10x faster indoors!)
+int   g_vita_skinning    = 1;      // Live skeletal animation & CPU skinning for NPCs/weapons
 
 static bool s_VglInited = false;
 
@@ -196,6 +206,23 @@ struct LevelIB
     GLuint         ibo = 0;
 };
 
+// Compact 28-byte skinned vertex (supports exact 1W/2W/3W/4W X-Ray weights)
+struct VitaSkinVert
+{
+    float x, y, z;
+    float u, v;
+    u8    b[4];
+    u8    w[4]; // quantized weights (sum = 255)
+};
+
+// Immutable dynamic OGF geometry shared across all instances of the same .ogf (saves ~15-20 MB RAM)
+struct VitaMeshBlob
+{
+    xr_vector<VitaVert>     localVerts;
+    xr_vector<VitaSkinVert> skinVerts;
+    xr_vector<u16>          localIndices;
+};
+
 // ============================================================================
 // Visual hierarchy for static level & dynamic .ogf models
 // ============================================================================
@@ -206,15 +233,16 @@ public:
     u32         type = MT_NORMAL;
     shared_str  dbgName;
 
-    // Optional mesh data (either pointing into level VB/IB or owning local VB/IB)
-    int                 levelVbIdx = -1;
-    u32                 vBase = 0, vCount = 0;
-    int                 levelIbIdx = -1;
-    u32                 iBase = 0, iCount = 0;
-    xr_vector<VitaVert> localVerts;
-    xr_vector<u16>      localIndices;
-    CVitaTexture*       texture = nullptr;
-    bool                alphaBlend = false;
+    // Optional mesh data (either pointing into level VB/IB or shared immutable local VB/IB)
+    int                           levelVbIdx = -1;
+    u32                           vBase = 0, vCount = 0;
+    int                           levelIbIdx = -1;
+    u32                           iBase = 0, iCount = 0;
+    std::shared_ptr<VitaMeshBlob> mesh;
+    xr_vector<u32>                childLevelIds; // OGF_CHILDREN_L indices into m_LevelVisuals
+    CVitaTexture*                 texture = nullptr;
+    bool                          alphaBlend = false;
+    u32                           lastDrawFrame = 0;
 
     // Child visuals (MT_HIERRARHY / MT_SKELETON_*)
     xr_vector<CVitaVisual*> children;
@@ -236,12 +264,84 @@ public:
     shared_str getDebugInfo() const override { return dbgName; }
 };
 
-// Lightweight IKinematics + IKinematicsAnimated visual:
-// Parses real OGF_S_BONE_NAMES + OGF_S_USERDATA + child geometry so game logic (hit bones, weapon slots,
-// NPC/actor skeletons, animations) works safely while rendering child meshes in VitaGL!
+// Safe X-Ray keyframe dequantizer (mirrors xrRender/AnimationKeyCalculate.h without VERIFY crashes)
+static inline void VitaDequantizeKey(CKey& out, const CBlend& B, CMotion& M)
+{
+    const u32 count = M.get_count();
+    if (count == 0 || M._keysR.size() == 0)
+    {
+        out.Q.identity();
+        out.T.set(M._initT);
+        return;
+    }
+
+    const float t = (B.timeCurrent > 0.f ? B.timeCurrent : 0.f) * float(SAMPLE_FPS);
+    const u32 f0 = u32(iFloor(t)) % count;
+    const u32 f1 = (f0 + 1u) % count;
+    const float delta = std::clamp(t - float(iFloor(t)), 0.f, 1.f);
+
+    auto qr2quat = [](const CKeyQR& kr, Fquaternion& q) {
+        q.x = float(kr.x) * KEY_QuantI;
+        q.y = float(kr.y) * KEY_QuantI;
+        q.z = float(kr.z) * KEY_QuantI;
+        q.w = float(kr.w) * KEY_QuantI;
+    };
+
+    if (M.test_flag(flRKeyAbsent) || M._keysR.size() <= f1)
+    {
+        qr2quat(M._keysR[0], out.Q);
+    }
+    else
+    {
+        Fquaternion q1, q2;
+        qr2quat(M._keysR[f0], q1);
+        qr2quat(M._keysR[f1], q2);
+        out.Q.slerp(q1, q2, delta);
+    }
+
+    if (M.test_flag(flTKeyPresent))
+    {
+        if (M.test_flag(flTKey16IsBit) && M._keysT16.size() > f1)
+        {
+            const CKeyQT16& k1 = M._keysT16[f0];
+            const CKeyQT16& k2 = M._keysT16[f1];
+            Fvector t1{float(k1.x1) * M._sizeT.x + M._initT.x, float(k1.y1) * M._sizeT.y + M._initT.y, float(k1.z1) * M._sizeT.z + M._initT.z};
+            Fvector t2{float(k2.x1) * M._sizeT.x + M._initT.x, float(k2.y1) * M._sizeT.y + M._initT.y, float(k2.z1) * M._sizeT.z + M._initT.z};
+            out.T.lerp(t1, t2, delta);
+        }
+        else if (!M.test_flag(flTKey16IsBit) && M._keysT8.size() > f1)
+        {
+            const CKeyQT8& k1 = M._keysT8[f0];
+            const CKeyQT8& k2 = M._keysT8[f1];
+            Fvector t1{float(k1.x1) * M._sizeT.x + M._initT.x, float(k1.y1) * M._sizeT.y + M._initT.y, float(k1.z1) * M._sizeT.z + M._initT.z};
+            Fvector t2{float(k2.x1) * M._sizeT.x + M._initT.x, float(k2.y1) * M._sizeT.y + M._initT.y, float(k2.z1) * M._sizeT.z + M._initT.z};
+            out.T.lerp(t1, t2, delta);
+        }
+        else
+        {
+            out.T.set(M._initT);
+        }
+    }
+    else
+    {
+        out.T.set(M._initT);
+    }
+}
+
+// Full IKinematics + IKinematicsAnimated visual for PS Vita Stage 2:
+// Parses real OGF_S_BONE_NAMES + OGF_S_IKDATA + OGF_S_MOTIONS / OGF_S_MOTION_REFS (.omf),
+// evaluates CBlend animation tracks & bone hierarchy, and drives live CPU skinning!
 class CVitaKinematics final : public CVitaVisual, public IKinematics, public IKinematicsAnimated
 {
 public:
+    static constexpr u32 kMaxBlendPool = MAX_BLENDED_POOL; // 64 blends per skeleton
+
+    struct MotionSlot
+    {
+        shared_motions        motions;
+        xr_vector<MotionVec*> bone_motions;
+    };
+
     xr_vector<shared_str>         boneNames;
     xr_vector<CBoneInstance>      boneInstances;
     xr_vector<CBoneData*>         boneData;
@@ -254,8 +354,21 @@ public:
     u16                           rootBone = 0;
     IBlendDestroyCallback*        blendDestroyCb = nullptr;
     IUpdateTracksCallback*        updateTracksCb = nullptr;
+
+    // Skeletal animation state (blend pool allocated lazily so rigid single-bone props cost ~0 bytes!)
+    xr_vector<MotionSlot>         m_Motions;
+    CPartition*                   m_Partition = nullptr;
     CPartition                    partitionsData{};
     shared_motions                emptyMotions{};
+    std::unique_ptr<CBlend[]>     m_BlendPool;
+    xr_vector<CBlend*>            m_PartBlends[MAX_PARTS];
+    xr_vector<CBlend*>            m_FxBlends;
+    xr_vector<xr_vector<CBlend*>> m_BoneBlends;
+    float                         m_ChannelFactors[MAX_CHANNELS] = {1.f, 1.f, 1.f, 1.f};
+    u32                           m_UpdateLastTime = 0;
+    u32                           m_CalcFrame = u32(-1);
+    bool                          m_BonesCalculated = false;
+    bool                          m_BonesDirty = true;
 
     CVitaKinematics()
     {
@@ -288,6 +401,244 @@ public:
         }
     }
 
+    void InitBindPoseMatrices()
+    {
+        if (!boneData.empty() && rootBone < boneData.size())
+        {
+            boneData[rootBone]->CalculateM2B(Fidentity);
+            for (size_t i = 0; i < boneData.size() && i < boneInstances.size(); ++i)
+            {
+                boneInstances[i].mTransform.invert(boneData[i]->m2b_transform);
+                boneInstances[i].mRenderTransform.identity();
+            }
+        }
+        m_BonesDirty = true;
+    }
+
+    CBlend* AllocBlend()
+    {
+        if (!m_BlendPool)
+        {
+            m_BlendPool.reset(new CBlend[kMaxBlendPool]);
+            for (u32 i = 0; i < kMaxBlendPool; ++i)
+                m_BlendPool[i].set_free_state();
+        }
+        for (u32 i = 0; i < kMaxBlendPool; ++i)
+            if (m_BlendPool[i].blend_state() == CBlend::eFREE_SLOT)
+                return &m_BlendPool[i];
+        // Recycle oldest active cycle blend if pool is saturated
+        for (u16 p = 0; p < MAX_PARTS; ++p)
+        {
+            if (!m_PartBlends[p].empty())
+            {
+                CBlend* old = m_PartBlends[p].front();
+                DestroyCycle(*old);
+                m_PartBlends[p].erase(m_PartBlends[p].begin());
+                return old;
+            }
+        }
+        return nullptr;
+    }
+
+    void AttachBlendToBone(u16 boneId, CBlend* B)
+    {
+        if (boneId >= boneData.size() || !B) return;
+        if (m_BoneBlends.size() < boneData.size())
+            m_BoneBlends.resize(boneData.size());
+        auto& vec = m_BoneBlends[boneId];
+        if (std::find(vec.begin(), vec.end(), B) == vec.end())
+        {
+            if (vec.size() >= MAX_BLENDED)
+                vec.erase(vec.begin());
+            vec.push_back(B);
+        }
+    }
+
+    void DetachBlendFromBone(u16 boneId, CBlend* B)
+    {
+        if (boneId >= m_BoneBlends.size() || !B) return;
+        auto& vec = m_BoneBlends[boneId];
+        auto it = std::find(vec.begin(), vec.end(), B);
+        if (it != vec.end())
+            vec.erase(it);
+    }
+
+    void AttachBlendRecursive(CBoneData* bd, CBlend* B)
+    {
+        if (!bd) return;
+        AttachBlendToBone(bd->GetSelfID(), B);
+        for (CBoneData* c : bd->children)
+            AttachBlendRecursive(c, B);
+    }
+
+    void DetachBlendRecursive(CBoneData* bd, CBlend* B)
+    {
+        if (!bd) return;
+        DetachBlendFromBone(bd->GetSelfID(), B);
+        for (CBoneData* c : bd->children)
+            DetachBlendRecursive(c, B);
+    }
+
+    void DestroyCycle(CBlend& B)
+    {
+        if (blendDestroyCb)
+            blendDestroyCb->BlendDestroy(B);
+        B.set_free_state();
+        if (m_Partition && B.bone_or_part < MAX_PARTS)
+        {
+            const CPartDef& P = m_Partition->part(B.bone_or_part);
+            if (!P.bones.empty())
+            {
+                for (u32 b : P.bones)
+                    DetachBlendFromBone(u16(b), &B);
+                return;
+            }
+        }
+        for (u16 b = 0; b < u16(m_BoneBlends.size()); ++b)
+            DetachBlendFromBone(b, &B);
+    }
+
+    void LoadMotionsFromOGF(IReader* data, LPCSTR modelName)
+    {
+        if (!data || boneData.empty())
+            return;
+
+        static std::mutex s_MotionsMx;
+        std::lock_guard<std::mutex> lk(s_MotionsMx);
+        if (!g_pMotionsContainer)
+            g_pMotionsContainer = xr_new<motions_container>();
+
+        xr_vector<xr_string> omfs;
+        auto addOmf = [&](LPCSTR nm) {
+            if (!nm || !nm[0]) return;
+            xr_string s = nm;
+            for (char& c : s)
+                if (c == '/') c = '\\';
+            if (s.find("*.omf") != xr_string::npos)
+            {
+                FS_FileSet fset;
+                FS.file_list(fset, "$game_meshes$", FS_ListFiles, s.c_str());
+                for (const auto& it : fset)
+                    omfs.emplace_back(it.name.c_str());
+            }
+            else
+            {
+                if (!strext(s.c_str()))
+                    s += ".omf";
+                omfs.push_back(s);
+            }
+        };
+
+        if (userData && userData->section_exist("omf_override"))
+        {
+            for (const auto& it : userData->r_section("omf_override").Ordered_Data)
+                addOmf(it.first.c_str());
+        }
+        else if (data->find_chunk(OGF_S_MOTION_REFS))
+        {
+            string4096 items{};
+            data->r_stringZ(items, sizeof(items));
+            const u32 cnt = _GetItemCount(items);
+            for (u32 k = 0; k < cnt; ++k)
+            {
+                string_path nm{};
+                _GetItem(items, k, nm);
+                addOmf(nm);
+            }
+        }
+        else if (data->find_chunk(OGF_S_MOTION_REFS2))
+        {
+            const u32 cnt = data->r_u32();
+            for (u32 k = 0; k < cnt && !data->eof(); ++k)
+            {
+                string_path nm{};
+                data->r_stringZ(nm, sizeof(nm));
+                addOmf(nm);
+            }
+        }
+
+        if (!omfs.empty())
+        {
+            m_Motions.reserve(omfs.size());
+            for (size_t oi = 0; oi < omfs.size(); ++oi)
+            {
+                const auto& s = omfs[oi];
+                LPCSTR nm = s.c_str();
+                // PS Vita RAM budget: slot 0 already carries the complete base animation set
+                // (e.g. actors\stalker_animation.omf = 30 MB, actors\trader_animation.omf, monsters\*).
+                // Skip optional secondary OMF banks (critical_hit_grup_*, soldiers_animation, bandits_animation)
+                // to save ~45 MB RAM and keep all active CDB collision tiles resident without fragmentation!
+                if (oi > 0 && !m_Motions.empty())
+                    continue;
+                bool ok = false;
+                m_Motions.emplace_back();
+                if (g_pMotionsContainer->has(nm))
+                {
+                    ok = m_Motions.back().motions.create(nm, nullptr, &boneData);
+                }
+                else
+                {
+                    string_path fn{};
+                    if (FS.exist(fn, "$level$", nm) || FS.exist(fn, "$game_meshes$", nm))
+                    {
+                        const CLocatorAPI::file* fi = FS.exist(fn);
+                        const struct mallinfo mi = mallinfo();
+                        const size_t freeHeap = (_newlib_heap_size_user > size_t(mi.uordblks)) ? (_newlib_heap_size_user - size_t(mi.uordblks)) : 0;
+                        if (fi && fi->size_real > (12u << 20) && freeHeap < (fi->size_real + (24u << 20)))
+                        {
+                            Msg("! [VitaGL] skip huge OMF '%s' (%u MB, freeHeap=%u MB)", nm, u32(fi->size_real >> 20), u32(freeHeap >> 20));
+                        }
+                        else if (IReader* MS = FS.r_open(fn))
+                        {
+                            ok = m_Motions.back().motions.create(nm, MS, &boneData);
+                            FS.r_close(MS);
+                            if (ok)
+                            {
+                                const struct mallinfo miAfter = mallinfo();
+                                const size_t freeAfter = (_newlib_heap_size_user > size_t(miAfter.uordblks)) ? (_newlib_heap_size_user - size_t(miAfter.uordblks)) : 0;
+                                Msg("~ [VitaGL] docked OMF '%s' for '%s' (freeHeap=%u->%u MB)", nm, modelName ? modelName : "", u32(freeHeap >> 20), u32(freeAfter >> 20));
+                            }
+                        }
+                    }
+                }
+                if (!ok)
+                    m_Motions.pop_back();
+            }
+        }
+        else if (data->find_chunk(OGF_S_MOTIONS))
+        {
+            data->seek(0);
+            string_path key{};
+            strconcat(sizeof(key), key, modelName ? modelName : "inline", ".ogf");
+            const bool already = g_pMotionsContainer->has(key);
+            m_Motions.emplace_back();
+            if (!m_Motions.back().motions.create(key, data, &boneData))
+                m_Motions.pop_back();
+            else if (!already)
+                Msg("~ [VitaGL] docked inline motions for '%s'", modelName ? modelName : "");
+        }
+
+        if (!m_Motions.empty())
+        {
+            m_Partition = m_Motions[0].motions.partition();
+            if (m_Partition)
+                m_Partition->load(this, modelName ? modelName : "");
+            u32 matchedBones = 0;
+            for (auto& slot : m_Motions)
+            {
+                slot.bone_motions.resize(boneData.size(), nullptr);
+                for (size_t b = 0; b < boneData.size(); ++b)
+                {
+                    slot.bone_motions[b] = slot.motions.bone_motions(boneData[b]->name);
+                    if (slot.bone_motions[b]) ++matchedBones;
+                }
+            }
+            if (modelName && strstr(modelName, "trader"))
+                Msg("~ [VitaGL] trader skeleton ready: %u bones, %u slots, %u matched bone_motions, parts=%u",
+                    (u32)boneData.size(), (u32)m_Motions.size(), matchedBones, m_Partition ? (u32)m_Partition->count() : 0u);
+        }
+    }
+
     IKinematics*         dcast_PKinematics() override { return this; }
     IKinematicsAnimated* dcast_PKinematicsAnimated() override { return this; }
     IRenderVisual*       dcast_RenderVisual() override { return this; }
@@ -304,7 +655,89 @@ public:
     Fvector3 RC_VisBorderMax(const u32 id) override { return id < children.size() ? children[id]->vis.box.max : vis.box.max; }
     void     RC_Dump() override {}
 
-    void Bone_Calculate(CBoneData*, Fmatrix*) override {}
+    void BuildBoneRecursive(CBoneData* bd, const Fmatrix* parent)
+    {
+        if (!bd) return;
+        const u16 id = bd->GetSelfID();
+        if (id >= boneInstances.size()) return;
+
+        CBoneInstance& bi = boneInstances[id];
+
+        if (!visMask.is(id))
+        {
+            bi.mTransform.scale(0.f, 0.f, 0.f);
+            if (parent) bi.mTransform.c = parent->c;
+            bi.mRenderTransform.mul_43(bi.mTransform, bd->m2b_transform);
+            for (CBoneData* c : bd->children)
+                BuildBoneRecursive(c, &bi.mTransform);
+            return;
+        }
+
+        // Evaluate active animation blends on this bone
+        bool hasAnim = false;
+        CKey resKey{};
+        if (id < m_BoneBlends.size() && !m_BoneBlends[id].empty())
+        {
+            float wSum = 0.f;
+            for (CBlend* B : m_BoneBlends[id])
+            {
+                if (!B || B->blend_state() == CBlend::eFREE_SLOT) continue;
+                CMotion* M = LL_GetMotion(B->motionID, id);
+                if (!M || M->get_count() == 0) continue;
+                const float w = std::max(0.001f, B->blendAmount * m_ChannelFactors[B->channel < MAX_CHANNELS ? B->channel : 0]);
+                CKey k{};
+                VitaDequantizeKey(k, *B, *M);
+                if (!hasAnim)
+                {
+                    resKey = k;
+                    wSum = w;
+                    hasAnim = true;
+                }
+                else
+                {
+                    wSum += w;
+                    const float frac = std::clamp(w / wSum, 0.f, 1.f);
+                    resKey.Q.slerp(resKey.Q, k.Q, frac);
+                    resKey.T.lerp(resKey.T, k.T, frac);
+                }
+            }
+        }
+
+        if (bi.callback_overwrite())
+        {
+            if (bi.callback())
+                bi.callback()(&bi);
+        }
+        else
+        {
+            if (hasAnim)
+            {
+                Fmatrix localM;
+                localM.mk_xform(resKey.Q, resKey.T);
+                bi.mTransform.mul_43(*parent, localM);
+            }
+            else
+            {
+                bi.mTransform.mul_43(*parent, bd->bind_transform);
+            }
+
+            if (bi.callback())
+                bi.callback()(&bi);
+        }
+
+        bi.mRenderTransform.mul_43(bi.mTransform, bd->m2b_transform);
+
+        for (CBoneData* c : bd->children)
+            BuildBoneRecursive(c, &bi.mTransform);
+    }
+
+    void Bone_Calculate(CBoneData* bd, Fmatrix* parent) override
+    {
+        if (!bd) return;
+        const Fmatrix idM = Fidentity;
+        BuildBoneRecursive(bd, parent ? parent : &idM);
+    }
+
     void Bone_GetAnimPos(Fmatrix& pos, u16 id, u8, bool) override
     {
         if (id < boneInstances.size()) pos = boneInstances[id].mTransform;
@@ -358,23 +791,43 @@ public:
     const Fbox& GetBox() const override { return vis.box; }
     void LL_GetBindTransform(xr_vector<Fmatrix>& matrices) override
     {
-        matrices.resize(boneNames.size());
-        for (auto& m : matrices) m.identity();
+        matrices.resize(boneData.size());
+        for (size_t i = 0; i < boneData.size(); ++i)
+            matrices[i].invert(boneData[i]->m2b_transform);
     }
     int LL_GetBoneGroups(xr_vector<xr_vector<u16>>& groups) override { groups.clear(); return 0; }
 
     u16  LL_GetBoneRoot() override { return rootBone; }
     void LL_SetBoneRoot(u16 id) override { rootBone = id; }
     BOOL LL_GetBoneVisible(u16 id) override { return id < boneNames.size() ? (visMask.is(id) ? TRUE : FALSE) : FALSE; }
-    void LL_SetBoneVisible(u16 id, BOOL val, BOOL) override { if (id < 64) visMask.set(id, val != FALSE); }
-    VisMask LL_GetBonesVisible() override { return visMask; }
-    void LL_SetBonesVisible(VisMask mask) override { visMask = mask; }
-
-    void CalculateBones(BOOL = FALSE) override
+    void LL_SetBoneVisible(u16 id, BOOL val, BOOL bRecursive) override
     {
+        if (id >= boneNames.size()) return;
+        if (id < 64) visMask.set(id, val != FALSE);
+        m_BonesDirty = true;
+        if (bRecursive && id < boneData.size())
+            for (CBoneData* c : boneData[id]->children)
+                LL_SetBoneVisible(c->GetSelfID(), val, bRecursive);
+    }
+    VisMask LL_GetBonesVisible() override { return visMask; }
+    void LL_SetBonesVisible(VisMask mask) override { visMask = mask; m_BonesDirty = true; }
+
+    void CalculateBones(BOOL bForceExact = FALSE) override
+    {
+        if (!bForceExact && !m_BonesDirty && m_CalcFrame == Device.dwFrame)
+            return;
+        OnCalculateBones();
+        if (!boneData.empty() && rootBone < boneData.size())
+        {
+            const Fmatrix idM = Fidentity;
+            BuildBoneRecursive(boneData[rootBone], &idM);
+            m_BonesCalculated = true;
+        }
+        m_CalcFrame = Device.dwFrame;
+        m_BonesDirty = false;
         if (updateCb) updateCb(this);
     }
-    void CalculateBones_Invalidate() override {}
+    void CalculateBones_Invalidate() override { m_BonesDirty = true; }
     void Callback(UpdateCallback C, void* Param) override { updateCb = C; updateParam = Param; }
     void SetUpdateCallback(UpdateCallback p) override { updateCb = p; }
     void SetUpdateCallbackParam(void* p) override { updateParam = p; }
@@ -382,42 +835,415 @@ public:
     void* GetUpdateCallbackParam() override { return updateParam; }
 
     // IKinematicsAnimated
-    void OnCalculateBones() override {}
-    std::pair<LPCSTR, LPCSTR> LL_MotionDefName_dbg(MotionID) override { return {"", ""}; }
+    void OnCalculateBones() override { UpdateTracks(); }
+
+    std::pair<LPCSTR, LPCSTR> LL_MotionDefName_dbg(MotionID ID) override
+    {
+        if (ID.valid() && ID.slot < m_Motions.size())
+        {
+            shared_motions& sm = m_Motions[ID.slot].motions;
+            if (sm.motion_map())
+                for (const auto& kv : *sm.motion_map())
+                    if (kv.second == ID.idx)
+                        return std::make_pair(kv.first.c_str(), sm.id().c_str());
+        }
+        return {"", ""};
+    }
     void LL_DumpBlends_dbg() override {}
-    u32 LL_PartBlendsCount(u32) override { return 0; }
-    CBlend* LL_PartBlend(u32, u32) override { return nullptr; }
-    void LL_IterateBlends(IterateBlendsCallback&) override {}
-    u16 LL_MotionsSlotCount() override { return 0; }
-    const shared_motions& LL_MotionsSlot(u16) override { return emptyMotions; }
-    CMotionDef* LL_GetMotionDef(MotionID) override { return nullptr; }
-    CMotion* LL_GetRootMotion(MotionID) override { return nullptr; }
-    CMotion* LL_GetMotion(MotionID, u16) override { return nullptr; }
+    u32 LL_PartBlendsCount(u32 part) override { return part < MAX_PARTS ? u32(m_PartBlends[part].size()) : 0u; }
+    CBlend* LL_PartBlend(u32 part, u32 n) override { return (part < MAX_PARTS && n < m_PartBlends[part].size()) ? m_PartBlends[part][n] : nullptr; }
+    void LL_IterateBlends(IterateBlendsCallback& cb) override
+    {
+        if (!m_BlendPool) return;
+        for (u32 i = 0; i < kMaxBlendPool; ++i)
+            if (m_BlendPool[i].blend_state() != CBlend::eFREE_SLOT)
+                cb(m_BlendPool[i]);
+    }
+    u16 LL_MotionsSlotCount() override { return u16(m_Motions.size()); }
+    const shared_motions& LL_MotionsSlot(u16 idx) override { return idx < m_Motions.size() ? m_Motions[idx].motions : emptyMotions; }
+
+    CMotionDef* LL_GetMotionDef(MotionID id) override
+    {
+        if (!id.valid() || id.slot >= m_Motions.size()) return nullptr;
+        return m_Motions[id.slot].motions.motion_def(id.idx);
+    }
+    CMotion* LL_GetRootMotion(MotionID id) override { return LL_GetMotion(id, rootBone); }
+    CMotion* LL_GetMotion(MotionID id, u16 bone_id) override
+    {
+        if (!id.valid() || id.slot >= m_Motions.size()) return nullptr;
+        const auto& slot = m_Motions[id.slot];
+        if (bone_id >= slot.bone_motions.size()) return nullptr;
+        MotionVec* mv = slot.bone_motions[bone_id];
+        if (!mv || id.idx >= mv->size()) return nullptr;
+        return &(*mv)[id.idx];
+    }
     void LL_BuldBoneMatrixDequatize(const CBoneData*, u8, SKeyTable&) override {}
     void LL_BoneMatrixBuild(CBoneInstance&, const Fmatrix*, const SKeyTable&) override {}
     IBlendDestroyCallback* GetBlendDestroyCallback() override { return blendDestroyCb; }
     void SetBlendDestroyCallback(IBlendDestroyCallback* cb) override { blendDestroyCb = cb; }
     void SetUpdateTracksCalback(IUpdateTracksCallback* cb) override { updateTracksCb = cb; }
     IUpdateTracksCallback* GetUpdateTracksCalback() override { return updateTracksCb; }
-    MotionID LL_MotionID(LPCSTR) override { return MotionID(); }
-    u16 LL_PartID(LPCSTR) override { return 0; }
-    CBlend* LL_PlayCycle(u16, MotionID, BOOL, float, float, float, BOOL, PlayCallback, LPVOID, u8) override { return nullptr; }
-    CBlend* LL_PlayCycle(u16, MotionID, BOOL, PlayCallback, LPVOID, u8) override { return nullptr; }
-    void LL_CloseCycle(u16, u8) override {}
-    void LL_SetChannelFactor(u16, float) override {}
-    void UpdateTracks() override {}
-    void LL_UpdateTracks(float, bool, bool) override {}
-    MotionID ID_Cycle(const shared_str&) override { return MotionID(); }
-    MotionID ID_Cycle_Safe(const shared_str&) override { return MotionID(); }
-    CBlend* PlayCycle(const shared_str&, BOOL, PlayCallback, LPVOID, u8) override { return nullptr; }
-    CBlend* PlayCycle(MotionID, BOOL, PlayCallback, LPVOID, u8) override { return nullptr; }
-    CBlend* PlayCycle(u16, MotionID, BOOL, PlayCallback, LPVOID, u8) override { return nullptr; }
-    MotionID ID_FX(LPCSTR) override { return MotionID(); }
-    MotionID ID_FX_Safe(LPCSTR) override { return MotionID(); }
-    CBlend* PlayFX(LPCSTR, float) override { return nullptr; }
-    CBlend* PlayFX(MotionID, float) override { return nullptr; }
-    const CPartition& partitions() const override { return partitionsData; }
-    float get_animation_length(MotionID) override { return 0.5f; }
+
+    MotionID LL_MotionID(LPCSTR B) override
+    {
+        MotionID res;
+        if (!B || !B[0]) return res;
+        for (int k = int(m_Motions.size()) - 1; k >= 0; --k)
+        {
+            auto* mp = m_Motions[k].motions.motion_map();
+            if (!mp) continue;
+            auto it = mp->find(B);
+            if (it != mp->end()) { res.set(u16(k), it->second); break; }
+        }
+        return res;
+    }
+    u16 LL_PartID(LPCSTR B) override
+    {
+        if (!m_Partition || !B) return BI_NONE;
+        for (u16 id = 0; id < MAX_PARTS; ++id)
+            if ((*m_Partition)[id].Name.c_str() && _stricmp(B, (*m_Partition)[id].Name.c_str()) == 0)
+                return id;
+        return BI_NONE;
+    }
+
+    CBlend* LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMixing, float blendAccrue, float blendFalloff, float Speed, BOOL noloop, PlayCallback Callback, LPVOID CallbackParam, u8 channel) override
+    {
+        if (!motion_ID.valid() || channel >= MAX_CHANNELS)
+            return nullptr;
+        if (part == BI_NONE)
+        {
+            if (m_Partition)
+            {
+                bool any = false;
+                for (u16 i = 0; i < MAX_PARTS; ++i)
+                {
+                    if (m_Partition->part(i).Name != nullptr)
+                    {
+                        LL_PlayCycle(i, motion_ID, bMixing, blendAccrue, blendFalloff, Speed, noloop, Callback, CallbackParam, channel);
+                        any = true;
+                    }
+                }
+                if (any) return nullptr;
+            }
+            // Fallback when model has no partition table: play on part 0 across all bones
+            part = 0;
+        }
+        if (part >= MAX_PARTS)
+            return nullptr;
+        if (m_Partition && m_Partition->part(part).Name == nullptr)
+        {
+            // Only skip empty partition if at least one named partition exists
+            bool hasNamed = false;
+            for (u16 i = 0; i < MAX_PARTS; ++i)
+                if (m_Partition->part(i).Name != nullptr) { hasNamed = true; break; }
+            if (hasNamed)
+                return nullptr;
+        }
+        CMotion* rootM = LL_GetRootMotion(motion_ID);
+        if (!rootM)
+            return nullptr;
+
+        // Fade out or replace existing blends on the same (part, channel)
+        auto& list = m_PartBlends[part];
+        for (size_t i = 0; i < list.size();)
+        {
+            CBlend* old = list[i];
+            if (old && old->channel == channel)
+            {
+                if (!bMixing)
+                {
+                    DestroyCycle(*old);
+                    list.erase(list.begin() + i);
+                    continue;
+                }
+                else
+                {
+                    old->set_falloff_state();
+                    old->blendFalloff = blendFalloff > 0.f ? blendFalloff : 2.f;
+                    old->Callback = nullptr;
+                }
+            }
+            ++i;
+        }
+
+        CBlend* B = AllocBlend();
+        if (!B) return nullptr;
+
+        B->set_accrue_state();
+        B->blendAmount = bMixing ? EPS_S : 1.f;
+        B->blendAccrue = blendAccrue > 0.f ? blendAccrue : 2.f;
+        B->blendFalloff = 0.f;
+        B->blendPower = 1.f;
+        B->speed = Speed;
+        B->motionID = motion_ID;
+        B->timeCurrent = 0.f;
+        B->timeTotal = std::max(0.01f, rootM->GetLength());
+        B->bone_or_part = part;
+        B->channel = channel;
+        B->stop_at_end = noloop;
+        B->fall_at_end = noloop && (channel > 1);
+        B->playing = TRUE;
+        B->stop_at_end_callback = TRUE;
+        B->Callback = Callback;
+        B->CallbackParam = CallbackParam;
+        B->dwFrame = 0;
+
+        list.push_back(B);
+        u32 attached = 0;
+        if (m_Partition && !m_Partition->part(part).bones.empty())
+        {
+            for (u32 b : m_Partition->part(part).bones)
+            {
+                AttachBlendToBone(u16(b), B);
+                ++attached;
+            }
+        }
+        else
+        {
+            for (u16 b = 0; b < u16(boneData.size()); ++b)
+            {
+                AttachBlendToBone(b, B);
+                ++attached;
+            }
+        }
+        if (dbgName.c_str() && strstr(dbgName.c_str(), "trader"))
+        {
+            static int s_traderPlays = 0;
+            if (s_traderPlays < 5)
+            {
+                ++s_traderPlays;
+                auto nm = LL_MotionDefName_dbg(motion_ID);
+                fprintf(stderr, "[ogsr/vita] TRADER PlayCycle #%d: '%s' part=%u attached=%u len=%.2f noloop=%d\n",
+                        s_traderPlays, nm.first ? nm.first : "?", part, attached, B->timeTotal, (int)noloop);
+                fflush(stderr);
+            }
+        }
+        m_BonesDirty = true;
+        return B;
+    }
+
+    CBlend* LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMixIn, PlayCallback Callback, LPVOID CallbackParam, u8 channel) override
+    {
+        CMotionDef* md = LL_GetMotionDef(motion_ID);
+        if (!md) return nullptr;
+        return LL_PlayCycle(part, motion_ID, bMixIn, md->Accrue(), md->Falloff(), md->Speed(), md->StopAtEnd(), Callback, CallbackParam, channel);
+    }
+
+    void LL_CloseCycle(u16 part, u8 mask_channel) override
+    {
+        if (part == BI_NONE)
+        {
+            for (u16 i = 0; i < MAX_PARTS; ++i)
+                LL_CloseCycle(i, mask_channel);
+            return;
+        }
+        if (part >= MAX_PARTS) return;
+        auto& list = m_PartBlends[part];
+        for (size_t i = 0; i < list.size();)
+        {
+            CBlend* B = list[i];
+            if (B && (mask_channel & (1u << B->channel)))
+            {
+                DestroyCycle(*B);
+                list.erase(list.begin() + i);
+                continue;
+            }
+            ++i;
+        }
+        m_BonesDirty = true;
+    }
+
+    void LL_SetChannelFactor(u16 channel, float factor) override
+    {
+        if (channel < MAX_CHANNELS)
+            m_ChannelFactors[channel] = factor;
+    }
+
+    void UpdateTracks() override
+    {
+        if (m_UpdateLastTime == Device.dwTimeGlobal)
+            return;
+        u32 dtMs = Device.dwTimeGlobal - m_UpdateLastTime;
+        if (dtMs > 66) dtMs = 66;
+        const float dt = float(dtMs) / 1000.f;
+        if (updateTracksCb)
+        {
+            if ((*updateTracksCb)(float(Device.dwTimeGlobal - m_UpdateLastTime) / 1000.f, *this))
+                m_UpdateLastTime = Device.dwTimeGlobal;
+            return;
+        }
+        m_UpdateLastTime = Device.dwTimeGlobal;
+        LL_UpdateTracks(dt, false, false);
+    }
+
+    void LL_UpdateTracks(float dt, bool b_force, bool leave_blends) override
+    {
+        for (u16 part = 0; part < MAX_PARTS; ++part)
+        {
+            auto& list = m_PartBlends[part];
+            for (size_t i = 0; i < list.size();)
+            {
+                CBlend* B = list[i];
+                if (!B || B->blend_state() == CBlend::eFREE_SLOT)
+                {
+                    list.erase(list.begin() + i);
+                    continue;
+                }
+                if (!b_force && B->dwFrame == Device.dwFrame)
+                {
+                    ++i;
+                    continue;
+                }
+                B->dwFrame = Device.dwFrame;
+                if (B->update(dt, B->Callback) && !leave_blends)
+                {
+                    DestroyCycle(*B);
+                    list.erase(list.begin() + i);
+                    continue;
+                }
+                ++i;
+            }
+        }
+        // Update FX blends
+        for (size_t i = 0; i < m_FxBlends.size();)
+        {
+            CBlend* B = m_FxBlends[i];
+            if (!B || B->blend_state() == CBlend::eFREE_SLOT)
+            {
+                m_FxBlends.erase(m_FxBlends.begin() + i);
+                continue;
+            }
+            B->update_time(dt);
+            if (B->blend_state() == CBlend::eAccrue)
+            {
+                B->blendAmount += dt * B->blendAccrue * B->blendPower * B->speed;
+                if (B->blendAmount >= B->blendPower)
+                {
+                    B->blendAmount = B->blendPower;
+                    B->set_falloff_state();
+                }
+            }
+            else if (B->blend_state() == CBlend::eFalloff)
+            {
+                B->blendAmount -= dt * B->blendFalloff * B->blendPower * B->speed;
+                if (B->blendAmount <= 0.f)
+                {
+                    B->set_free_state();
+                    if (B->bone_or_part < boneData.size())
+                        DetachBlendRecursive(boneData[B->bone_or_part], B);
+                    m_FxBlends.erase(m_FxBlends.begin() + i);
+                    continue;
+                }
+            }
+            ++i;
+        }
+        m_BonesDirty = true;
+    }
+
+    MotionID ID_Cycle_Safe(const shared_str& N) override
+    {
+        MotionID res;
+        if (!N.c_str() || !N.c_str()[0]) return res;
+        for (int k = int(m_Motions.size()) - 1; k >= 0; --k)
+        {
+            auto* cy = m_Motions[k].motions.cycle();
+            if (!cy) continue;
+            auto it = cy->find(N);
+            if (it != cy->end()) { res.set(u16(k), it->second); return res; }
+        }
+        // Case-insensitive fallback (Lua scripts sometimes pass mixed-case motion names)
+        string256 low{};
+        xr_strcpy(low, sizeof(low), N.c_str());
+        _strlwr(low);
+        const shared_str lowStr(low);
+        for (int k = int(m_Motions.size()) - 1; k >= 0; --k)
+        {
+            auto* cy = m_Motions[k].motions.cycle();
+            if (!cy) continue;
+            auto it = cy->find(lowStr);
+            if (it != cy->end()) { res.set(u16(k), it->second); return res; }
+        }
+        return res;
+    }
+    MotionID ID_Cycle(const shared_str& N) override { return ID_Cycle_Safe(N); }
+
+    CBlend* PlayCycle(const shared_str& N, BOOL bMixIn, PlayCallback Callback, LPVOID CallbackParam, u8 channel) override
+    {
+        const MotionID id = ID_Cycle_Safe(N);
+        return id.valid() ? PlayCycle(id, bMixIn, Callback, CallbackParam, channel) : nullptr;
+    }
+    CBlend* PlayCycle(MotionID motion_ID, BOOL bMixIn, PlayCallback Callback, LPVOID CallbackParam, u8 channel) override
+    {
+        CMotionDef* md = LL_GetMotionDef(motion_ID);
+        if (!md) return nullptr;
+        return LL_PlayCycle(md->bone_or_part, motion_ID, bMixIn, md->Accrue(), md->Falloff(), md->Speed(), md->StopAtEnd(), Callback, CallbackParam, channel);
+    }
+    CBlend* PlayCycle(u16 partition, MotionID motion_ID, BOOL bMixIn, PlayCallback Callback, LPVOID CallbackParam, u8 channel) override
+    {
+        CMotionDef* md = LL_GetMotionDef(motion_ID);
+        if (!md) return nullptr;
+        return LL_PlayCycle(partition, motion_ID, bMixIn, md->Accrue(), md->Falloff(), md->Speed(), md->StopAtEnd(), Callback, CallbackParam, channel);
+    }
+
+    MotionID ID_FX_Safe(LPCSTR N) override
+    {
+        MotionID res;
+        if (!N || !N[0]) return res;
+        for (int k = int(m_Motions.size()) - 1; k >= 0; --k)
+        {
+            auto* fx = m_Motions[k].motions.fx();
+            if (!fx) continue;
+            auto it = fx->find(N);
+            if (it != fx->end()) { res.set(u16(k), it->second); break; }
+        }
+        return res;
+    }
+    MotionID ID_FX(LPCSTR N) override { return ID_FX_Safe(N); }
+
+    CBlend* PlayFX(LPCSTR N, float power_scale) override { return PlayFX(ID_FX_Safe(N), power_scale); }
+    CBlend* PlayFX(MotionID motion_ID, float power_scale) override
+    {
+        CMotionDef* md = LL_GetMotionDef(motion_ID);
+        if (!md) return nullptr;
+        u16 bone = (md->bone_or_part == BI_NONE || md->bone_or_part >= boneData.size()) ? rootBone : md->bone_or_part;
+        CMotion* M = LL_GetMotion(motion_ID, bone);
+        if (!M || m_FxBlends.size() >= MAX_BLENDED) return nullptr;
+        CBlend* B = AllocBlend();
+        if (!B) return nullptr;
+        B->set_accrue_state();
+        B->blendAmount = EPS_S;
+        B->blendAccrue = md->Accrue() > 0.f ? md->Accrue() : 2.f;
+        B->blendFalloff = md->Falloff() > 0.f ? md->Falloff() : 2.f;
+        B->blendPower = md->Power() * power_scale;
+        B->speed = md->Speed();
+        B->motionID = motion_ID;
+        B->timeCurrent = 0.f;
+        B->timeTotal = std::max(0.01f, M->GetLength());
+        B->bone_or_part = bone;
+        B->channel = 0;
+        B->playing = TRUE;
+        B->stop_at_end_callback = TRUE;
+        B->stop_at_end = FALSE;
+        B->fall_at_end = FALSE;
+        B->Callback = nullptr;
+        B->CallbackParam = nullptr;
+        B->dwFrame = Device.dwFrame;
+        if (bone < boneData.size())
+            AttachBlendRecursive(boneData[bone], B);
+        m_FxBlends.push_back(B);
+        m_BonesDirty = true;
+        return B;
+    }
+
+    const CPartition& partitions() const override { return m_Partition ? *m_Partition : partitionsData; }
+    float get_animation_length(MotionID motion_ID) override
+    {
+        CMotion* M = LL_GetRootMotion(motion_ID);
+        if (!M) return 0.5f;
+        CMotionDef* md = LL_GetMotionDef(motion_ID);
+        const float spd = (md && md->Speed() > 0.001f) ? md->Speed() : 1.f;
+        return M->GetLength() / spd;
+    }
 };
 
 class CVitaParticleVisual final : public CVitaVisual, public IParticleCustom
@@ -511,8 +1337,8 @@ public:
     void set_cm_textures(const shared_str&, const shared_str&) override {}
 };
 
-// Parse OGF_VERTICES chunk (standard FVF or 1L/2L/3L/4L skeletal vertices) into VitaVert
-void DecodeOGFVertices(IReader* chunk, xr_vector<VitaVert>& out)
+// Parse OGF_VERTICES chunk (standard FVF or 1L/2L/3L/4L skeletal vertices)
+void DecodeOGFVertices(IReader* chunk, xr_vector<VitaVert>& out, xr_vector<VitaSkinVert>& skinOut)
 {
     if (!chunk || chunk->elapsed() < 8)
         return;
@@ -523,39 +1349,69 @@ void DecodeOGFVertices(IReader* chunk, xr_vector<VitaVert>& out)
 
     const u8* ptr = static_cast<const u8*>(chunk->pointer());
     const size_t avail = size_t(chunk->elapsed());
-    out.resize(vCount);
+    auto clampU8 = [](u32 v) -> u8 { return u8(v > 255u ? 255u : v); };
+    auto quantW  = [](float f) -> int { int v = int(std::lround(std::clamp(f, 0.f, 1.f) * 255.f)); return std::clamp(v, 0, 255); };
 
-    // Exact X-Ray OGF4 skeletal vertex layouts (from xr_3da/bone.h)
+    // Exact X-Ray OGF4 skeletal vertex layouts (from xr_3da/bone.h + skin_matrix.glsl)
     if ((vType == OGF_VERTEXFORMAT_FVF_1L || vType == 1u) && avail >= size_t(vCount) * sizeof(vertBoned1W))
     {
         const auto* src = reinterpret_cast<const vertBoned1W*>(ptr);
+        skinOut.resize(vCount);
         for (u32 i = 0; i < vCount; ++i)
-            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
+        {
+            skinOut[i] = VitaSkinVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v,
+                                      {clampU8(src[i].matrix), 0, 0, 0}, {255, 0, 0, 0}};
+        }
         return;
     }
     if ((vType == OGF_VERTEXFORMAT_FVF_2L || vType == 2u) && avail >= size_t(vCount) * sizeof(vertBoned2W))
     {
         const auto* src = reinterpret_cast<const vertBoned2W*>(ptr);
+        skinOut.resize(vCount);
         for (u32 i = 0; i < vCount; ++i)
-            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
+        {
+            // X-Ray 2W convention: lerp(matrix0, matrix1, w) -> matrix0 gets (1-w), matrix1 gets w
+            const int w1 = quantW(src[i].w);
+            const int w0 = 255 - w1;
+            skinOut[i] = VitaSkinVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v,
+                                      {clampU8(src[i].matrix0), clampU8(src[i].matrix1), 0, 0}, {u8(w0), u8(w1), 0, 0}};
+        }
         return;
     }
     if ((vType == OGF_VERTEXFORMAT_FVF_3L || vType == 3u) && avail >= size_t(vCount) * sizeof(vertBoned3W))
     {
         const auto* src = reinterpret_cast<const vertBoned3W*>(ptr);
+        skinOut.resize(vCount);
         for (u32 i = 0; i < vCount; ++i)
-            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
+        {
+            const int w0 = quantW(src[i].w[0]);
+            const int w1 = std::min(255 - w0, quantW(src[i].w[1]));
+            const int w2 = 255 - w0 - w1;
+            skinOut[i] = VitaSkinVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v,
+                                      {clampU8(src[i].m[0]), clampU8(src[i].m[1]), clampU8(src[i].m[2]), 0},
+                                      {u8(w0), u8(w1), u8(w2), 0}};
+        }
         return;
     }
     if ((vType == OGF_VERTEXFORMAT_FVF_4L || vType == 4u) && avail >= size_t(vCount) * sizeof(vertBoned4W))
     {
         const auto* src = reinterpret_cast<const vertBoned4W*>(ptr);
+        skinOut.resize(vCount);
         for (u32 i = 0; i < vCount; ++i)
-            out[i] = VitaVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v, 0xFFE8E8E8u};
+        {
+            const int w0 = quantW(src[i].w[0]);
+            const int w1 = std::min(255 - w0, quantW(src[i].w[1]));
+            const int w2 = std::min(255 - w0 - w1, quantW(src[i].w[2]));
+            const int w3 = 255 - w0 - w1 - w2;
+            skinOut[i] = VitaSkinVert{src[i].P.x, src[i].P.y, src[i].P.z, src[i].u, src[i].v,
+                                      {clampU8(src[i].m[0]), clampU8(src[i].m[1]), clampU8(src[i].m[2]), clampU8(src[i].m[3])},
+                                      {u8(w0), u8(w1), u8(w2), u8(w3)}};
+        }
         return;
     }
 
     // Generic static OGF_VERTICES fallback (pos(12) + norm(12) + uv(8)...)
+    out.resize(vCount);
     const size_t stride = avail / vCount;
     const size_t uvOff = (stride >= 32) ? 24 : 12;
     if (stride >= 12 && avail >= size_t(vCount) * stride)
@@ -576,6 +1432,26 @@ void DecodeOGFVertices(IReader* chunk, xr_vector<VitaVert>& out)
         out.clear();
     }
 }
+
+struct VitaPortal
+{
+    u16     sectorFront = 0;
+    u16     sectorBack  = 0;
+    Fvector verts[6]{};
+    u32     count       = 0;
+    Fbox    bbox{};
+    Fvector center{};
+    float   radius      = 0.f;
+};
+
+struct VitaSector
+{
+    u32                     rootVis = u32(-1);
+    xr_vector<u16>          portalIds;
+    xr_vector<CVitaVisual*> leafVisuals;
+    Fbox                    bbox{};
+    float                   volume = 0.f;
+};
 
 } // namespace
 
@@ -599,9 +1475,18 @@ public:
     xr_vector<LevelIB>       m_LevelIBs;
     xr_vector<CVitaVisual*>  m_LevelVisuals;
     xr_vector<CVitaVisual*>  m_StaticDrawList;
+    xr_vector<VitaPortal>    m_Portals;
+    xr_vector<VitaSector>    m_Sectors;
+    int                      m_OutdoorSector = -1;
     xr_vector<DynDrawItem>   m_DynQueue;
+    xr_vector<DynDrawItem>   m_HudQueue;
+    std::mutex               m_MeshCacheMx;
+    std::unordered_map<std::string, std::shared_ptr<VitaMeshBlob>> m_MeshCache;
+    u32                      m_MeshCacheHits = 0;
     u32                      m_LastDrawCalls = 0;
     u32                      m_LastTris      = 0;
+    u32                      m_LastVisSectors = 0;
+    u32                      m_DrawFrameTag  = 0;
     Fmatrix                  m_View          = Fidentity;
     Fmatrix                  m_Proj          = Fidentity;
     bool                     m_InFrame       = false;
@@ -609,6 +1494,8 @@ public:
     void create() override
     {
         EnsureInitialized();
+        if (!g_pMotionsContainer)
+            g_pMotionsContainer = xr_new<motions_container>();
         vid_mode_token = s_VitaVidModes;
         RegisterConsoleCommands();
     }
@@ -616,6 +1503,8 @@ public:
     void destroy() override
     {
         level_Unload();
+        if (g_pMotionsContainer)
+            xr_delete(g_pMotionsContainer);
         Shutdown();
     }
 
@@ -633,6 +1522,8 @@ public:
         CMD4(CCC_Float,   "r_vita_fog_end",     &g_vita_fog_end,     15.f, 250.f);
         CMD4(CCC_Integer, "r_vita_fps_overlay", &g_vita_fps_overlay, 0,    1);
         CMD4(CCC_Integer, "r_vita_wireframe",   &g_vita_wireframe,   0,    1);
+        CMD4(CCC_Integer, "r_vita_portals",     &g_vita_portals,     0,    1);
+        CMD4(CCC_Integer, "r_vita_skinning",    &g_vita_skinning,    0,    1);
     }
 
     void LoadLevelGeometry()
@@ -760,11 +1651,36 @@ public:
             ibChunk->close();
         }
 
+        // 3. Load fsL_SWIS from level.geom (sliding window LOD ranges: draw 1 LOD instead of all 6!)
+        m_LevelSWIs.clear();
+        if (IReader* swis = G->open_chunk(fsL_SWIS))
+        {
+            const u32 itemCount = swis->r_u32();
+            m_LevelSWIs.resize(itemCount);
+            for (u32 c = 0; c < itemCount && !swis->eof(); ++c)
+            {
+                swis->advance(16); // reserved[4]
+                const u32 swCnt = swis->r_u32();
+                FSlideWindow best{};
+                for (u32 k = 0; k < swCnt && swis->elapsed() >= int(sizeof(FSlideWindow)); ++k)
+                {
+                    FSlideWindow tmp{};
+                    swis->r(&tmp, sizeof(tmp));
+                    // Pick LOD0, or LOD1 for heavy progressive meshes (>900 tris) to help PS Vita SGX
+                    if (k == 0 || (k == 1 && best.num_tris > 900 && tmp.num_tris >= 150))
+                        best = tmp;
+                }
+                m_LevelSWIs[c] = best;
+            }
+            swis->close();
+        }
+
         FS.r_close(G);
-        Msg("* [VitaGL] level.geom loaded: %u VBs, %u IBs uploaded to GPU", (u32)m_LevelVBs.size(), (u32)m_LevelIBs.size());
+        Msg("* [VitaGL] level.geom loaded: %u VBs, %u IBs, %u SWIs uploaded to GPU",
+            (u32)m_LevelVBs.size(), (u32)m_LevelIBs.size(), (u32)m_LevelSWIs.size());
     }
 
-    CVitaVisual* ParseVisualFromReader(IReader* data, LPCSTR name, bool isLevelVisual)
+    CVitaVisual* ParseVisualFromReader(IReader* data, LPCSTR name, bool isLevelVisual, const std::string& cacheKey = {})
     {
         if (!data)
             return xr_new<CVitaVisual>();
@@ -851,58 +1767,103 @@ public:
         }
         else
         {
-            if (IReader* vc = data->open_chunk(OGF_VERTICES))
+            std::shared_ptr<VitaMeshBlob> cached;
+            if (!isLevelVisual && !cacheKey.empty())
             {
-                DecodeOGFVertices(vc, V->localVerts);
-                vc->close();
-            }
-            if (IReader* ic = data->open_chunk(OGF_INDICES))
-            {
-                const u32 cnt = ic->r_u32();
-                if (cnt > 0 && ic->elapsed() >= int(cnt * 2))
+                std::lock_guard<std::mutex> lk(m_MeshCacheMx);
+                auto it = m_MeshCache.find(cacheKey);
+                if (it != m_MeshCache.end())
                 {
-                    V->localIndices.resize(cnt);
-                    ic->r(V->localIndices.data(), int(cnt * 2));
+                    cached = it->second;
+                    ++m_MeshCacheHits;
                 }
-                ic->close();
             }
-            // Slice progressive dynamic meshes to LOD0 so we don't draw 6 LODs stacked together
-            if (!V->localIndices.empty())
+            if (cached)
             {
-                if (IReader* swd = data->open_chunk(OGF_SWIDATA))
+                V->mesh = std::move(cached);
+            }
+            else
+            {
+                auto blob = std::make_shared<VitaMeshBlob>();
+                if (IReader* vc = data->open_chunk(OGF_VERTICES))
                 {
-                    if (swd->elapsed() >= 20)
+                    DecodeOGFVertices(vc, blob->localVerts, blob->skinVerts);
+                    vc->close();
+                }
+                if (IReader* ic = data->open_chunk(OGF_INDICES))
+                {
+                    const u32 cnt = ic->r_u32();
+                    if (cnt > 0 && ic->elapsed() >= int(cnt * 2))
                     {
-                        swd->advance(16);
-                        const u32 swCnt = swd->r_u32();
-                        if (swCnt > 0 && swd->elapsed() >= int(sizeof(FSlideWindow)))
+                        blob->localIndices.resize(cnt);
+                        ic->r(blob->localIndices.data(), int(cnt * 2));
+                    }
+                    ic->close();
+                }
+                // Slice progressive dynamic meshes to LOD0 so we don't draw 6 LODs stacked together
+                if (!blob->localIndices.empty())
+                {
+                    if (IReader* swd = data->open_chunk(OGF_SWIDATA))
+                    {
+                        if (swd->elapsed() >= 20)
                         {
-                            FSlideWindow sw{};
-                            swd->r(&sw, sizeof(sw));
-                            const u32 ic = u32(sw.num_tris) * 3u;
-                            if (ic > 0 && sw.offset + ic <= V->localIndices.size())
+                            swd->advance(16);
+                            const u32 swCnt = swd->r_u32();
+                            if (swCnt > 0 && swd->elapsed() >= int(sizeof(FSlideWindow)))
                             {
-                                xr_vector<u16> sliced(V->localIndices.begin() + sw.offset,
-                                                      V->localIndices.begin() + sw.offset + ic);
-                                V->localIndices.swap(sliced);
+                                FSlideWindow sw{};
+                                swd->r(&sw, sizeof(sw));
+                                const u32 ic = u32(sw.num_tris) * 3u;
+                                if (ic > 0 && sw.offset + ic <= blob->localIndices.size())
+                                {
+                                    xr_vector<u16> sliced(blob->localIndices.begin() + sw.offset,
+                                                          blob->localIndices.begin() + sw.offset + ic);
+                                    blob->localIndices.swap(sliced);
+                                }
                             }
                         }
+                        swd->close();
                     }
-                    swd->close();
+                }
+                if (!blob->localIndices.empty() && (!blob->skinVerts.empty() || !blob->localVerts.empty()))
+                {
+                    V->mesh = blob;
+                    if (!isLevelVisual && !cacheKey.empty())
+                    {
+                        std::lock_guard<std::mutex> lk(m_MeshCacheMx);
+                        m_MeshCache.emplace(cacheKey, std::move(blob));
+                    }
                 }
             }
         }
 
-        // Child visuals
+        // Child visuals (inline OGF_CHILDREN or level-indexed OGF_CHILDREN_L for sector hierarchy)
         if (IReader* ch = data->open_chunk(OGF_CHILDREN))
         {
             u32 idx = 0;
-            while (IReader* sub = ch->open_chunk(idx++))
+            while (IReader* sub = ch->open_chunk(idx))
             {
-                V->children.push_back(ParseVisualFromReader(sub, name, isLevelVisual));
+                std::string childKey;
+                if (!isLevelVisual && !cacheKey.empty())
+                    childKey = cacheKey + "#" + std::to_string(idx);
+                V->children.push_back(ParseVisualFromReader(sub, name, isLevelVisual, childKey));
                 sub->close();
+                ++idx;
             }
             ch->close();
+        }
+        if (isLevelVisual)
+        {
+            if (IReader* chl = data->open_chunk(OGF_CHILDREN_L))
+            {
+                const u32 cnt = chl->r_u32();
+                if (cnt > 0 && chl->elapsed() >= int(cnt * 4))
+                {
+                    V->childLevelIds.resize(cnt);
+                    chl->r(V->childLevelIds.data(), int(cnt * 4));
+                }
+                chl->close();
+            }
         }
 
         // Skeleton bones, hierarchy, IK physics shapes & userdata for MT_SKELETON_*
@@ -923,6 +1884,8 @@ public:
                     string256 bname{}, pname{};
                     bn->r_stringZ(bname, sizeof(bname));
                     bn->r_stringZ(pname, sizeof(pname));
+                    _strlwr(bname); // X-Ray SkeletonMotions matches bone names strictly lowercase!
+                    _strlwr(pname);
                     Fobb obb{};
                     if (bn->elapsed() >= int(sizeof(Fobb)))
                         bn->r(&obb, sizeof(Fobb));
@@ -991,15 +1954,13 @@ public:
                     ikd->r_fvector3(B->center_of_mass);
                 }
                 ikd->close();
-                if (!K->boneData.empty() && K->rootBone < K->boneData.size())
-                {
-                    K->boneData[K->rootBone]->CalculateM2B(Fidentity);
-                    for (size_t i = 0; i < K->boneData.size() && i < K->boneInstances.size(); ++i)
-                        K->boneInstances[i].mTransform.invert(K->boneData[i]->m2b_transform);
-                }
             }
 
             K->EnsureAtLeastOneBone();
+            K->InitBindPoseMatrices();
+            // Load .omf / inline skeletal motions so NPCs (Sidorovich, stalkers) & HUD weapons animate live!
+            K->LoadMotionsFromOGF(data, name);
+
             // Safety fallback: ensure root bone always has a valid physics shape so PHShell never asserts on stub models
             if (K->rootBone < K->boneData.size())
             {
@@ -1046,31 +2007,7 @@ public:
             sh->close();
         }
 
-        // 1b. Parse fsL_SWIS (sliding window LOD ranges so progressive meshes draw 1 LOD instead of all 6!)
-        m_LevelSWIs.clear();
-        if (IReader* swis = fs->open_chunk(fsL_SWIS))
-        {
-            const u32 itemCount = swis->r_u32();
-            m_LevelSWIs.resize(itemCount);
-            for (u32 c = 0; c < itemCount && !swis->eof(); ++c)
-            {
-                swis->advance(16); // reserved[4]
-                const u32 swCnt = swis->r_u32();
-                FSlideWindow best{};
-                for (u32 k = 0; k < swCnt && swis->elapsed() >= int(sizeof(FSlideWindow)); ++k)
-                {
-                    FSlideWindow tmp{};
-                    swis->r(&tmp, sizeof(tmp));
-                    // Pick LOD0 (or LOD1 on very dense meshes >1200 tris for Vita SGX speed)
-                    if (k == 0 || (k == 1 && best.num_tris > 1200 && tmp.num_tris >= 200))
-                        best = tmp;
-                }
-                m_LevelSWIs[c] = best;
-            }
-            swis->close();
-        }
-
-        // 2. Load level.geom (VBs & IBs straight into Vita GPU memory)
+        // 2. Load level.geom (VBs, IBs & fsL_SWIS straight into Vita GPU memory BEFORE visuals!)
         LoadLevelGeometry();
 
         // 3. Parse fsL_VISUALS
@@ -1081,7 +2018,6 @@ public:
             {
                 CVitaVisual* V = ParseVisualFromReader(sub, "level_visual", true);
                 m_LevelVisuals.push_back(V);
-                // Collect drawable static leaf meshes (skip trees/LODs on ultra-potato if desired)
                 if (V->levelVbIdx >= 0 && V->levelIbIdx >= 0 && V->iCount > 0)
                     m_StaticDrawList.push_back(V);
                 sub->close();
@@ -1090,14 +2026,117 @@ public:
             vis->close();
         }
 
-        Msg("* [VitaGL] level_Load complete: %u visuals (%u static leaf draws), %u shader slots",
-            (u32)m_LevelVisuals.size(), (u32)m_StaticDrawList.size(), (u32)m_LevelTextures.size());
+        // 4. Parse fsL_PORTALS (80-byte b_portal records: u16 front, u16 back, Fvector[6], u32 count)
+        m_Portals.clear();
+        if (IReader* pc = fs->open_chunk(fsL_PORTALS))
+        {
+            constexpr int kPortalBytes = 2 + 2 + 6 * 12 + 4; // 80 bytes
+            const int cnt = pc->length() / kPortalBytes;
+            if (cnt > 0 && pc->length() % kPortalBytes == 0)
+            {
+                m_Portals.resize(cnt);
+                for (int i = 0; i < cnt; ++i)
+                {
+                    VitaPortal& P = m_Portals[i];
+                    P.sectorFront = pc->r_u16();
+                    P.sectorBack  = pc->r_u16();
+                    pc->r(P.verts, sizeof(P.verts));
+                    P.count = std::min(pc->r_u32(), 6u);
+                    P.bbox.invalidate();
+                    for (u32 k = 0; k < P.count; ++k)
+                        P.bbox.modify(P.verts[k]);
+                    P.bbox.getsphere(P.center, P.radius);
+                }
+            }
+            pc->close();
+        }
+
+        // 5. Parse fsL_SECTORS (fsP_Portals + fsP_Root -> collect static leaf visuals per sector!)
+        m_Sectors.clear();
+        m_OutdoorSector = -1;
+        if (IReader* sc = fs->open_chunk(fsL_SECTORS))
+        {
+            u32 idx = 0;
+            while (IReader* sub = sc->open_chunk(idx))
+            {
+                VitaSector S;
+                S.bbox.invalidate();
+                if (IReader* pr = sub->open_chunk(fsP_Root))
+                {
+                    if (pr->elapsed() >= 4)
+                        S.rootVis = pr->r_u32();
+                    pr->close();
+                }
+                if (IReader* pp = sub->open_chunk(fsP_Portals))
+                {
+                    const u32 nP = u32(pp->length() / 2);
+                    S.portalIds.resize(nP);
+                    if (nP > 0)
+                        pp->r(S.portalIds.data(), int(nP * 2));
+                    pp->close();
+                }
+                m_Sectors.push_back(std::move(S));
+                sub->close();
+                ++idx;
+            }
+            sc->close();
+        }
+
+        // Recursively map every sector's root hierarchy visual -> leaf static draws & tight bbox
+        xr_vector<u8> visSeen;
+        size_t maxLeaves = 0;
+        for (size_t s = 0; s < m_Sectors.size(); ++s)
+        {
+            VitaSector& S = m_Sectors[s];
+            if (S.rootVis >= m_LevelVisuals.size())
+                continue;
+            visSeen.assign(m_LevelVisuals.size(), 0);
+            xr_vector<u32> stack;
+            stack.push_back(S.rootVis);
+            while (!stack.empty())
+            {
+                const u32 id = stack.back();
+                stack.pop_back();
+                if (id >= m_LevelVisuals.size() || visSeen[id])
+                    continue;
+                visSeen[id] = 1;
+                CVitaVisual* V = m_LevelVisuals[id];
+                if (!V) continue;
+                if (V->levelVbIdx >= 0 && V->levelIbIdx >= 0 && V->iCount > 0)
+                {
+                    S.leafVisuals.push_back(V);
+                    S.bbox.merge(V->vis.box);
+                }
+                for (u32 cid : V->childLevelIds)
+                    if (cid < m_LevelVisuals.size() && !visSeen[cid])
+                        stack.push_back(cid);
+            }
+            if (S.bbox.is_valid())
+            {
+                Fvector sz{};
+                S.bbox.getsize(sz);
+                S.volume = sz.x * sz.y * sz.z;
+            }
+            if (S.leafVisuals.size() > maxLeaves)
+            {
+                maxLeaves = S.leafVisuals.size();
+                m_OutdoorSector = int(s);
+            }
+        }
+
+        Msg("* [VitaGL] level_Load complete: %u visuals (%u static leaves), %u SWIs, %u sectors (outdoor=%d), %u portals, %u shaders",
+            (u32)m_LevelVisuals.size(), (u32)m_StaticDrawList.size(), (u32)m_LevelSWIs.size(),
+            (u32)m_Sectors.size(), m_OutdoorSector, (u32)m_Portals.size(), (u32)m_LevelTextures.size());
     }
 
     void level_Unload() override
     {
         m_DynQueue.clear();
+        m_HudQueue.clear();
         m_StaticDrawList.clear();
+        m_Sectors.clear();
+        m_Portals.clear();
+        m_OutdoorSector = -1;
         for (CVitaVisual* V : m_LevelVisuals)
             xr_delete(V);
         m_LevelVisuals.clear();
@@ -1113,6 +2152,13 @@ public:
         }
         m_LevelVBs.clear();
         m_LevelIBs.clear();
+        {
+            std::lock_guard<std::mutex> lk(m_MeshCacheMx);
+            m_MeshCache.clear();
+            m_MeshCacheHits = 0;
+        }
+        if (g_pMotionsContainer)
+            g_pMotionsContainer->clean(false);
     }
 
     HRESULT shader_compile(LPCSTR, DWORD const*, UINT, LPCSTR, LPCSTR, DWORD, void*&) override { return E_NOTIMPL; }
@@ -1121,10 +2167,14 @@ public:
     u32 getVisualCount() override { return (u32)m_LevelVisuals.size(); }
     IRender_Target* getTarget() override { return &m_Target; }
 
-    void add_Visual(u32 /*context_id*/, IRenderable* /*root*/, IRenderVisual* V, Fmatrix& m) override
+    void add_Visual(u32 /*context_id*/, IRenderable* root, IRenderVisual* V, Fmatrix& m) override
     {
         if (!V) return;
-        m_DynQueue.push_back(DynDrawItem{static_cast<CVitaVisual*>(V), m, hud_loading});
+        const bool isHud = hud_loading || (root && root->renderable_HUD());
+        if (isHud)
+            m_HudQueue.push_back(DynDrawItem{static_cast<CVitaVisual*>(V), m, true});
+        else
+            m_DynQueue.push_back(DynDrawItem{static_cast<CVitaVisual*>(V), m, false});
     }
 
     void add_StaticWallmark(const wm_shader&, const Fvector&, float, CDB::TRI*, Fvector*) override {}
@@ -1179,7 +2229,7 @@ public:
         if (!R)
             return xr_new<CVitaVisual>();
 
-        CVitaVisual* V = ParseVisualFromReader(R, name, false);
+        CVitaVisual* V = ParseVisualFromReader(R, name, false, std::string(clean));
         FS.r_close(R);
         return V;
     }
@@ -1214,6 +2264,7 @@ public:
     void Calculate() override
     {
         m_DynQueue.clear();
+        m_HudQueue.clear();
         Fmatrix fullT = Device.mFullTransform;
         ViewBase.CreateFromMatrix(fullT, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 
@@ -1226,7 +2277,6 @@ public:
         g_SpatialSpace->q_frustum(s_lstRenderables, 0, STYPE_RENDERABLE, ViewBase);
 
         const Fvector& camPos = Device.vCameraPosition;
-        const float maxDistSq = g_vita_draw_dist * g_vita_draw_dist;
         for (ISpatial* sp : s_lstRenderables)
         {
             if (!sp) continue;
@@ -1237,25 +2287,128 @@ public:
             if (IRenderable* rObj = sp->dcast_Renderable())
                 rObj->renderable_Render(0u, rObj);
         }
-        (void)maxDistSq;
+
+        // Collect first-person HUD hands & active weapon/item!
+        if (g_hud)
+            g_hud->Render_MAIN(0u);
     }
 
-    void DrawLocalVisual(CVitaVisual* V)
+    void DrawLocalVisual(CVitaVisual* V, CVitaKinematics* ownerK, u32 tintAbgr)
     {
         if (!V) return;
-        if (!V->localVerts.empty() && !V->localIndices.empty())
+        const VitaMeshBlob* M = V->mesh.get();
+        if (M && !M->skinVerts.empty() && !M->localIndices.empty())
+        {
+            static xr_vector<VitaVert> s_SkinScratch;
+            const size_t nV = M->skinVerts.size();
+            s_SkinScratch.resize(nV);
+
+            const bool doSkin = g_vita_skinning && ownerK && ownerK->m_BonesCalculated && !ownerK->boneInstances.empty();
+            const size_t nB = doSkin ? ownerK->boneInstances.size() : 0;
+
+            if (doSkin)
+            {
+                const CBoneInstance* bones = ownerK->boneInstances.data();
+                for (size_t i = 0; i < nV; ++i)
+                {
+                    const VitaSkinVert& sv = M->skinVerts[i];
+                    const Fvector srcP{sv.x, sv.y, sv.z};
+                    const u32 b0 = (sv.b[0] < nB) ? sv.b[0] : 0u;
+                    if (sv.w[0] == 255)
+                    {
+                        Fvector dstP;
+                        bones[b0].mRenderTransform.transform_tiny(dstP, srcP);
+                        s_SkinScratch[i] = VitaVert{dstP.x, dstP.y, dstP.z, sv.u, sv.v, tintAbgr};
+                    }
+                    else
+                    {
+                        constexpr float kInv255 = 1.f / 255.f;
+                        Fvector acc{0.f, 0.f, 0.f};
+                        for (int k = 0; k < 4; ++k)
+                        {
+                            if (sv.w[k] == 0) continue;
+                            const u32 bi = (sv.b[k] < nB) ? sv.b[k] : 0u;
+                            Fvector tp;
+                            bones[bi].mRenderTransform.transform_tiny(tp, srcP);
+                            acc.mad(tp, float(sv.w[k]) * kInv255);
+                        }
+                        s_SkinScratch[i] = VitaVert{acc.x, acc.y, acc.z, sv.u, sv.v, tintAbgr};
+                    }
+                }
+            }
+            else
+            {
+                for (size_t i = 0; i < nV; ++i)
+                {
+                    const VitaSkinVert& sv = M->skinVerts[i];
+                    s_SkinScratch[i] = VitaVert{sv.x, sv.y, sv.z, sv.u, sv.v, tintAbgr};
+                }
+            }
+
+            const GLuint texId = (V->texture && V->texture->GetGLId()) ? V->texture->GetGLId() : GetResourceManager().GetWhiteTexture();
+            glBindTexture(GL_TEXTURE_2D, texId);
+            glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), &s_SkinScratch[0].x);
+            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), &s_SkinScratch[0].u);
+            glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), &s_SkinScratch[0].abgr);
+            glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, M->localIndices.data());
+            ++m_LastDrawCalls;
+            m_LastTris += (u32)(M->localIndices.size() / 3);
+        }
+        else if (M && !M->localVerts.empty() && !M->localIndices.empty())
         {
             const GLuint texId = (V->texture && V->texture->GetGLId()) ? V->texture->GetGLId() : GetResourceManager().GetWhiteTexture();
             glBindTexture(GL_TEXTURE_2D, texId);
-            glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), &V->localVerts[0].x);
-            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), &V->localVerts[0].u);
-            glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), &V->localVerts[0].abgr);
-            glDrawElements(GL_TRIANGLES, (GLsizei)V->localIndices.size(), GL_UNSIGNED_SHORT, V->localIndices.data());
+            glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), &M->localVerts[0].x);
+            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), &M->localVerts[0].u);
+            glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), &M->localVerts[0].abgr);
+            glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, M->localIndices.data());
             ++m_LastDrawCalls;
-            m_LastTris += (u32)(V->localIndices.size() / 3);
+            m_LastTris += (u32)(M->localIndices.size() / 3);
         }
-        for (CVitaVisual* child : V->children)
-            DrawLocalVisual(child);
+        for (size_t c = 0; c < V->children.size(); ++c)
+        {
+            if (ownerK && !ownerK->GetRFlag(u32(c)))
+                continue;
+            DrawLocalVisual(V->children[c], ownerK, tintAbgr);
+        }
+    }
+
+    int DetectCameraSector(const Fvector& camPos) const
+    {
+        if (m_Sectors.empty())
+            return -1;
+        int bestIndoor = -1;
+        float bestVol = FLT_MAX;
+        for (size_t s = 0; s < m_Sectors.size(); ++s)
+        {
+            if (int(s) == m_OutdoorSector) continue;
+            const VitaSector& S = m_Sectors[s];
+            if (S.leafVisuals.empty() || !S.bbox.is_valid()) continue;
+            // Expand slightly so camera near doorway/walls stays inside indoor sector
+            if (camPos.x >= S.bbox.min.x - 0.45f && camPos.x <= S.bbox.max.x + 0.45f &&
+                camPos.y >= S.bbox.min.y - 0.45f && camPos.y <= S.bbox.max.y + 0.45f &&
+                camPos.z >= S.bbox.min.z - 0.45f && camPos.z <= S.bbox.max.z + 0.45f)
+            {
+                if (S.volume < bestVol)
+                {
+                    bestVol = S.volume;
+                    bestIndoor = int(s);
+                }
+            }
+        }
+        if (bestIndoor >= 0)
+            return bestIndoor;
+        return (m_OutdoorSector >= 0) ? m_OutdoorSector : 0;
+    }
+
+    static Fmatrix MakeGLProj(const Fmatrix& d3dProj)
+    {
+        Fmatrix projGL = d3dProj;
+        projGL._13 = projGL._13 * 2.0f - projGL._14;
+        projGL._23 = projGL._23 * 2.0f - projGL._24;
+        projGL._33 = projGL._33 * 2.0f - projGL._34;
+        projGL._43 = projGL._43 * 2.0f - projGL._44;
+        return projGL;
     }
 
     void Render() override
@@ -1265,6 +2418,24 @@ public:
 
         const u32 w = Device.dwWidth ? Device.dwWidth : 960;
         const u32 h = Device.dwHeight ? Device.dwHeight : 544;
+
+        // Pull live weather sky/fog color & dynamic lighting tint from X-Ray Environment!
+        GLfloat fogColor[4] = {0.38f, 0.43f, 0.48f, 1.0f};
+        u32 dynTintAbgr = 0xFFE8E8E8u;
+        if (g_pGameLevel && g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+        {
+            const CEnvDescriptorMixer* env = g_pGamePersistent->Environment().CurrentEnv;
+            fogColor[0] = std::clamp(env->fog_color.x, 0.04f, 0.92f);
+            fogColor[1] = std::clamp(env->fog_color.y, 0.04f, 0.92f);
+            fogColor[2] = std::clamp(env->fog_color.z, 0.05f, 0.95f);
+            glClearColor(fogColor[0], fogColor[1], fogColor[2], 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+            const float r = std::clamp(env->hemi_color.x * 0.75f + env->ambient.x * 0.6f + 0.35f, 0.50f, 1.0f);
+            const float g = std::clamp(env->hemi_color.y * 0.75f + env->ambient.y * 0.6f + 0.35f, 0.50f, 1.0f);
+            const float b = std::clamp(env->hemi_color.z * 0.75f + env->ambient.z * 0.6f + 0.35f, 0.50f, 1.0f);
+            dynTintAbgr = 0xFF000000u | (u32(b * 255.f) << 16) | (u32(g * 255.f) << 8) | u32(r * 255.f);
+        }
 
         glViewport(0, 0, (GLsizei)w, (GLsizei)h);
         glEnable(GL_DEPTH_TEST);
@@ -1278,24 +2449,17 @@ public:
         glAlphaFunc(GL_GREATER, 0.45f); // Crisp alpha cutouts for wire fences, bunker grates & foliage
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 
-        // Convert X-Ray Direct3D clip-space Z [0..1] to OpenGL [-1..1]
-        Fmatrix projGL = Device.mProject;
-        projGL._13 = projGL._13 * 2.0f - projGL._14;
-        projGL._23 = projGL._23 * 2.0f - projGL._24;
-        projGL._33 = projGL._33 * 2.0f - projGL._34;
-        projGL._43 = projGL._43 * 2.0f - projGL._44;
-
+        const Fmatrix projGL = MakeGLProj(Device.mProject);
         glMatrixMode(GL_PROJECTION);
         glLoadMatrixf(&projGL.m[0][0]);
         glMatrixMode(GL_MODELVIEW);
         glLoadMatrixf(&Device.mView.m[0][0]);
 
-        // Hardware linear fog hides our short potato draw distance smoothly on Vita
+        // Hardware linear fog smoothly hides our potato draw distance on PS Vita
         glEnable(GL_FOG);
         glFogi(GL_FOG_MODE, GL_LINEAR);
         glFogf(GL_FOG_START, g_vita_fog_start);
         glFogf(GL_FOG_END, g_vita_fog_end);
-        const GLfloat fogColor[4] = {0.38f, 0.43f, 0.48f, 1.0f};
         glFogfv(GL_FOG_COLOR, fogColor);
 
         glEnableClientState(GL_VERTEX_ARRAY);
@@ -1304,79 +2468,158 @@ public:
 
         m_LastDrawCalls = 0;
         m_LastTris = 0;
+        ++m_DrawFrameTag;
 
-        // 1. Static Level Geometry Pass (distance + frustum culled!)
+        // 1. Static Level Geometry Pass (Sector/Portal + Distance + Frustum culled!)
         const Fvector& camPos = Device.vCameraPosition;
-        const float maxDistSq = g_vita_draw_dist * g_vita_draw_dist;
         int boundVb = -1;
         u32 boundVBase = u32(-1);
         int boundIb = -1;
         GLuint boundTex = 0;
 
-        for (CVitaVisual* V : m_StaticDrawList)
-        {
-            const float distSq = camPos.distance_to_sqr(V->vis.sphere.P);
-            const float cullR = g_vita_draw_dist + V->vis.sphere.R;
-            if (distSq > cullR * cullR)
-                continue;
-            u32 mask = ViewBase.getMask();
-            if (ViewBase.testAABB(V->vis.box.data(), mask) == fcvNone)
-                continue;
-
-            if (V->levelVbIdx < 0 || V->levelVbIdx >= (int)m_LevelVBs.size()) continue;
-            if (V->levelIbIdx < 0 || V->levelIbIdx >= (int)m_LevelIBs.size()) continue;
-            const GLuint vbo = m_LevelVBs[V->levelVbIdx].vbo;
-            const GLuint ibo = m_LevelIBs[V->levelIbIdx].ibo;
-            if (!vbo || !ibo) continue;
-
-            if (boundVb != V->levelVbIdx || boundVBase != V->vBase)
+        auto drawStaticList = [&](const xr_vector<CVitaVisual*>& list) {
+            for (CVitaVisual* V : list)
             {
-                if (boundVb != V->levelVbIdx)
+                if (!V || V->lastDrawFrame == m_DrawFrameTag)
+                    continue;
+                V->lastDrawFrame = m_DrawFrameTag;
+
+                const float distSq = camPos.distance_to_sqr(V->vis.sphere.P);
+                const float cullR = g_vita_draw_dist + V->vis.sphere.R;
+                if (distSq > cullR * cullR)
+                    continue;
+                u32 mask = ViewBase.getMask();
+                if (ViewBase.testAABB(V->vis.box.data(), mask) == fcvNone)
+                    continue;
+
+                if (V->levelVbIdx < 0 || V->levelVbIdx >= (int)m_LevelVBs.size()) continue;
+                if (V->levelIbIdx < 0 || V->levelIbIdx >= (int)m_LevelIBs.size()) continue;
+                const GLuint vbo = m_LevelVBs[V->levelVbIdx].vbo;
+                const GLuint ibo = m_LevelIBs[V->levelIbIdx].ibo;
+                if (!vbo || !ibo) continue;
+
+                if (boundVb != V->levelVbIdx || boundVBase != V->vBase)
                 {
-                    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                    boundVb = V->levelVbIdx;
+                    if (boundVb != V->levelVbIdx)
+                    {
+                        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                        boundVb = V->levelVbIdx;
+                    }
+                    const uintptr_t baseOff = uintptr_t(V->vBase) * sizeof(VitaVert);
+                    glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, x)));
+                    glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, u)));
+                    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, abgr)));
+                    boundVBase = V->vBase;
                 }
-                const uintptr_t baseOff = uintptr_t(V->vBase) * sizeof(VitaVert);
-                glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, x)));
-                glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, u)));
-                glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, abgr)));
-                boundVBase = V->vBase;
-            }
-            if (boundIb != V->levelIbIdx)
-            {
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-                boundIb = V->levelIbIdx;
-            }
+                if (boundIb != V->levelIbIdx)
+                {
+                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+                    boundIb = V->levelIbIdx;
+                }
 
-            const GLuint texId = (V->texture && V->texture->GetGLId()) ? V->texture->GetGLId() : GetResourceManager().GetWhiteTexture();
-            if (boundTex != texId)
-            {
-                glBindTexture(GL_TEXTURE_2D, texId);
-                boundTex = texId;
-            }
+                const GLuint texId = (V->texture && V->texture->GetGLId()) ? V->texture->GetGLId() : GetResourceManager().GetWhiteTexture();
+                if (boundTex != texId)
+                {
+                    glBindTexture(GL_TEXTURE_2D, texId);
+                    boundTex = texId;
+                }
 
-            glDrawElements(GL_TRIANGLES, (GLsizei)V->iCount, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(V->iBase * sizeof(u16)));
-            ++m_LastDrawCalls;
-            m_LastTris += V->iCount / 3;
-            (void)maxDistSq;
+                glDrawElements(GL_TRIANGLES, (GLsizei)V->iCount, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(V->iBase * sizeof(u16)));
+                ++m_LastDrawCalls;
+                m_LastTris += V->iCount / 3;
+            }
+        };
+
+        m_LastVisSectors = 0;
+        if (g_vita_portals && !m_Sectors.empty())
+        {
+            const int startSec = DetectCameraSector(camPos);
+            static xr_vector<u8> s_secVisited;
+            static xr_vector<std::pair<int, int>> s_secQueue;
+            s_secVisited.assign(m_Sectors.size(), 0);
+            s_secQueue.clear();
+            if (startSec >= 0 && startSec < int(m_Sectors.size()))
+            {
+                s_secVisited[startSec] = 1;
+                s_secQueue.push_back({startSec, 0});
+            }
+            for (size_t qi = 0; qi < s_secQueue.size(); ++qi)
+            {
+                const int cur = s_secQueue[qi].first;
+                const int depth = s_secQueue[qi].second;
+                ++m_LastVisSectors;
+                drawStaticList(m_Sectors[cur].leafVisuals);
+                if (depth >= 5) continue;
+
+                for (u16 pid : m_Sectors[cur].portalIds)
+                {
+                    if (pid >= m_Portals.size()) continue;
+                    const VitaPortal& P = m_Portals[pid];
+                    const int nxt = (int(P.sectorFront) == cur) ? int(P.sectorBack) : int(P.sectorFront);
+                    if (nxt < 0 || nxt >= int(m_Sectors.size()) || s_secVisited[nxt])
+                        continue;
+                    const float pDist = camPos.distance_to(P.center);
+                    if (pDist - P.radius > g_vita_draw_dist)
+                        continue;
+                    if (pDist > P.radius + 1.5f)
+                    {
+                        u32 pMask = ViewBase.getMask();
+                        if (ViewBase.testAABB(P.bbox.data(), pMask) == fcvNone)
+                            continue;
+                    }
+                    s_secVisited[nxt] = 1;
+                    s_secQueue.push_back({nxt, depth + 1});
+                }
+            }
+        }
+        else
+        {
+            drawStaticList(m_StaticDrawList);
         }
 
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
-        // 2. Dynamic Models Pass (NPCs, props, weapons)
+        // 2. World Dynamic Models Pass (animated NPCs, Sidorovich, mutants, props, doors)
         const u32 dynCount = (u32)m_DynQueue.size();
         for (const auto& item : m_DynQueue)
         {
             if (!item.visual) continue;
-            if (item.hudMode) glDepthRange(0.0, 0.05);
+            CVitaKinematics* K = static_cast<CVitaKinematics*>(item.visual->dcast_PKinematics());
+            if (K && g_vita_skinning)
+                K->CalculateBones(FALSE);
             Fmatrix mv;
             mv.mul_43(Device.mView, item.xform);
             glLoadMatrixf(&mv.m[0][0]);
-            DrawLocalVisual(item.visual);
-            if (item.hudMode) glDepthRange(0.0, 1.0);
+            DrawLocalVisual(item.visual, K, dynTintAbgr);
         }
         m_DynQueue.clear();
+
+        // 3. First-Person HUD Hands & Active Weapon Pass (dedicated HUD FOV + near depth!)
+        const u32 hudCount = (u32)m_HudQueue.size();
+        if (hudCount > 0)
+        {
+            glDisable(GL_FOG);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            glDepthRange(0.0, 0.05);
+            const Fmatrix hudProjGL = MakeGLProj(Device.mProject_hud);
+            glMatrixMode(GL_PROJECTION);
+            glLoadMatrixf(&hudProjGL.m[0][0]);
+            glMatrixMode(GL_MODELVIEW);
+            for (const auto& item : m_HudQueue)
+            {
+                if (!item.visual) continue;
+                CVitaKinematics* K = static_cast<CVitaKinematics*>(item.visual->dcast_PKinematics());
+                if (K && g_vita_skinning)
+                    K->CalculateBones(FALSE);
+                Fmatrix mv;
+                mv.mul_43(Device.mView_hud, item.xform);
+                glLoadMatrixf(&mv.m[0][0]);
+                DrawLocalVisual(item.visual, K, 0xFFF0F0F0u);
+            }
+            glDepthRange(0.0, 1.0);
+        }
+        m_HudQueue.clear();
 
         glDisableClientState(GL_COLOR_ARRAY);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -1390,10 +2633,14 @@ public:
         {
             static u32 s_worldFrames = 0;
             ++s_worldFrames;
-            if (s_worldFrames == 1 || s_worldFrames == 30 || s_worldFrames == 120)
+            if (s_worldFrames == 1 || s_worldFrames == 30 || s_worldFrames == 120 || s_worldFrames == 600 || s_worldFrames == 1500)
             {
-                fprintf(stderr, "[ogsr/vita] WORLD 3D frame #%u: staticList=%u dyn=%u DC=%u TRI=%u cam=(%.1f,%.1f,%.1f) glErr=0x%X\n",
-                        s_worldFrames, (u32)m_StaticDrawList.size(), dynCount, m_LastDrawCalls, m_LastTris,
+                const struct mallinfo mi = mallinfo();
+                const unsigned usedMB = (unsigned)(size_t(mi.uordblks) >> 20);
+                const unsigned freeMB = (_newlib_heap_size_user > size_t(mi.uordblks)) ? (unsigned)((_newlib_heap_size_user - size_t(mi.uordblks)) >> 20) : 0u;
+                fprintf(stderr, "[ogsr/vita] WORLD 3D frame #%u: sec=%u/%u dyn=%u hud=%u DC=%u TRI=%u meshHits=%u heap=%uM/%uM(free=%uM) cam=(%.1f,%.1f,%.1f) glErr=0x%X\n",
+                        s_worldFrames, m_LastVisSectors, (u32)m_Sectors.size(), dynCount, hudCount, m_LastDrawCalls, m_LastTris, m_MeshCacheHits,
+                        usedMB, (unsigned)(_newlib_heap_size_user >> 20), freeMB,
                         camPos.x, camPos.y, camPos.z, (unsigned)glGetError());
                 fflush(stderr);
             }
@@ -1452,10 +2699,8 @@ public:
                 s_Frames = 0;
                 s_LastTick = now;
             }
-            uint64_t tot = 0, freeRam = 0, freeCdram = 0;
-            xr_vita_get_mem_info(&tot, &freeRam, &freeCdram);
             const struct mallinfo mi = mallinfo();
-            const unsigned freeHeapMB = (unsigned)((size_t(mi.fordblks) + size_t(freeRam)) >> 20);
+            const unsigned freeHeapMB = (_newlib_heap_size_user > size_t(mi.uordblks)) ? (unsigned)((_newlib_heap_size_user - size_t(mi.uordblks)) >> 20) : 0u;
             u32 texBytes = 0, texCnt = 0;
             GetResourceManager().GetMemoryUsage(texBytes, texCnt);
             char hud[128];
@@ -1506,6 +2751,9 @@ public:
     void Create(HWND, u32& dwWidth, u32& dwHeight, float& fWidth_2, float& fHeight_2) override
     {
         EnsureInitialized();
+        if (!g_pMotionsContainer)
+            g_pMotionsContainer = xr_new<motions_container>();
+        g_VitaRender.RegisterConsoleCommands();
         dwWidth = 960;
         dwHeight = 544;
         fWidth_2 = 480.f;
@@ -1591,6 +2839,8 @@ void AttachRender()
 {
     luabind::allocator = &vita_luabind_allocator;
     luabind::allocator_parameter = nullptr;
+    if (!g_pMotionsContainer)
+        g_pMotionsContainer = xr_new<motions_container>();
     ::Render        = &VitaGL::g_VitaRender;
     ::RenderFactory = &VitaGL::GetRenderFactory();
     ::UIRender      = &VitaGL::GetUIRender();

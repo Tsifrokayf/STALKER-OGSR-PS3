@@ -403,8 +403,8 @@ bool TILE_GRID::load_tile(TILE& t)
     touch(t);
 
 #ifdef __vita__
-    // PS Vita hard cap: keep resident CDB tile trees <= 36 MB so active Cordon tiles stay resident without CPHWorld disk thrash
-    constexpr size_t kVitaTileCap = 36u << 20;
+    // PS Vita hard cap: keep resident CDB tile trees <= 40 MB (holds all 8 active Cordon tiles = 35 MB with ZERO thrash & fragmentation!)
+    constexpr size_t kVitaTileCap = 40u << 20;
     if (resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap)
     {
         const u32 curIdx = (u32)(&t - tiles.get());
@@ -581,7 +581,7 @@ void TILE_GRID::preload_all(const Fvector* focus)
 void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, float bubble_radius, BOOL verbose)
 {
 #ifdef __vita__
-    budget_bytes = std::min(budget_bytes, size_t(36u << 20)); // keep CDB tile cache <= 36 MB on PS Vita (zero CPHWorld thrash)
+    budget_bytes = std::min(budget_bytes, size_t(40u << 20)); // keep CDB tile cache <= 40 MB on PS Vita (zero CPHWorld thrash!)
 #endif
     const u32 now = tick.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!file)

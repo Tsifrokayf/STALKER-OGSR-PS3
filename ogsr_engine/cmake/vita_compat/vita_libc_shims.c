@@ -23,9 +23,9 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
-/* Reserve 296 MB for newlib heap + 2 MB main thread stack (ATTRIBUTE2=12 unlocks ~335 MB usable LPDDR2,
- * leaving ~27 MB SysRAM for 768 KB worker stacks, Vita OS, and vitaGL's 12 MB RAM pool!). */
-unsigned int _newlib_heap_size_user = 296u * 1024u * 1024u;
+/* Reserve 306 MB for newlib heap + 2 MB main thread stack (ATTRIBUTE2=12 unlocks ~335 MB usable LPDDR2,
+ * leaving ~17 MB SysRAM for 768 KB worker stacks, Vita OS, and vitaGL's 12 MB RAM pool!). */
+unsigned int _newlib_heap_size_user = 306u * 1024u * 1024u;
 unsigned int sceUserMainThreadStackSize = 2u * 1024u * 1024u;
 
 /* Ensure every pthread / std::thread worker gets at least 768 KB stack (VitaSDK defaults to 64 KB,

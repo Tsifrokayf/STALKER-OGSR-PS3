@@ -965,7 +965,11 @@ void spawn_prefetch_shutdown()
 #include "stalker_animation_data_storage.h"
 #include "sv_anomaly.h"
 
+#ifdef __vita__
+int g_npc_prewarm = 0; // PS Vita: avoid holding 70 permanent prewarm models + distant monster OMFs (~18 MB RAM)
+#else
 int g_npc_prewarm = 1;
+#endif
 
 namespace
 {

@@ -122,8 +122,8 @@ void xrMemory::mem_compact()
 static void VitaLogAllocFail(const char* kind, size_t sz, void* caller)
 {
     const struct mallinfo mi = mallinfo();
-    fprintf(stderr, "[ogsr/vita] %s FAILED sz=%zu (%.2f MB) arena=%uM used=%uM free=%uM top=%uK chunks=%d lr=%p\n",
-            kind, sz, double(sz) / (1024.0 * 1024.0),
+    fprintf(stderr, "[ogsr/vita] %s FAILED sz=%u (%.2f MB) arena=%uM used=%uM free=%uM top=%uK chunks=%d lr=%p\n",
+            kind, (unsigned)sz, double(sz) / (1024.0 * 1024.0),
             (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20),
             (unsigned)(mi.keepcost >> 10), mi.ordblks, caller);
     fflush(stderr);

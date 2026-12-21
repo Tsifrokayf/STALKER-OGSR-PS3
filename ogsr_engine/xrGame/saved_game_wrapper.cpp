@@ -91,6 +91,17 @@ CSavedGameWrapper::CSavedGameWrapper(LPCSTR saved_game_name)
 
     u32 source_count = stream->r_u32();
     void* source_data = xr_malloc(source_count);
+    if (!source_data)
+    {
+        Msg("! [CSavedGameWrapper] OOM allocating %u bytes for '%s' — returning fallback metadata", source_count, file_name);
+        FS.r_close(stream);
+        CALifeTimeManager time_manager(alife_section);
+        m_game_time = time_manager.game_time();
+        m_actor_health = 1.f;
+        m_level_id = _LEVEL_ID(-1);
+        m_level_name = "";
+        return;
+    }
     if (magic == 0)
         R_ASSERT(ZSTD_decompress(source_data, source_count, stream->pointer(), stream->length() - 3 * sizeof(u32)) == source_count);
     else

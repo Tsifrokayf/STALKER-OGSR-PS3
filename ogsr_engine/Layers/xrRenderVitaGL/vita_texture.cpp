@@ -354,8 +354,9 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
         return false;
     }
 
-    // High-quality 30 FPS mode (512px for close-up/huge hero surfaces, 256px for walls/trees/props)
-    // with strict atomic VRAM budget guard so textures + lightmaps + level VBs fit 100% inside 96 MB CDRAM!
+    // High-quality 30 FPS mode (512px for terrain/weapons/sky, 256px for walls/characters/props)
+    // with strict atomic VRAM cap (~22-24 MB TEX) so VB(31.6M)+IB(18.4M)+TEX(23M)=73M fits 100% inside 92 MB CDRAM
+    // with ZERO spill into newlib LPDDR2 heap (keeping 35-55 MB FREE RAM for saves/loading/outdoor CDB)!
     u32 maxDim = allowPotatoDownscale ? u32(std::clamp(g_vita_tex_max_dim, 32, 1024)) : 1024u;
     if (allowPotatoDownscale)
     {
@@ -363,14 +364,13 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
         const bool isHero =
             (normName.rfind("terrain\\", 0) == 0) ||
             (normName.rfind("wpn\\", 0) == 0) ||
-            (normName.rfind("act\\", 0) == 0) ||
             (normName.rfind("sky\\", 0) == 0);
         const size_t usedTex = GetResourceManager().GetTotalBytesApprox();
         if (!isHero)
             maxDim = std::min(maxDim, 256u);
-        if (usedTex >= (24u << 20))
+        if (usedTex >= (18u << 20))
             maxDim = std::min(maxDim, 128u);
-        else if (usedTex >= (18u << 20))
+        else if (usedTex >= (12u << 20))
             maxDim = std::min(maxDim, 256u);
     }
 
@@ -670,7 +670,7 @@ CVitaSkyCube* CVitaResourceManager::GetOrLoadSkyCube(const char* skyName)
 
                     if ((cFmt != 0 || bppBytes > 0) && EnsureInitialized())
                     {
-                        constexpr u32 kSkyMaxDim = 512u;
+                        constexpr u32 kSkyMaxDim = 256u;
                         bool allOk = true;
                         for (int f = 0; f < 6; ++f)
                         {

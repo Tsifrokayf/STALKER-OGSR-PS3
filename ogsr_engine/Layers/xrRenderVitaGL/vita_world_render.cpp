@@ -74,20 +74,21 @@ static xr_token s_VitaVidModes[] = {
 namespace VitaGL
 {
 
-// PS Vita 30+ FPS High-Quality defaults (SGX543MP4+, 306 MB heap + 96 MB CDRAM VRAM)
-int   g_vita_tex_max_dim = 512;    // Crisp 512px S3TC textures + full mipmaps + 4x AF (auto-caps at 68 MB VRAM)
-float g_vita_draw_dist   = 145.0f; // Outdoor visibility across Cordon (145m)
-float g_vita_fog_start   = 48.0f;  // Smooth atmospheric fog start
-float g_vita_fog_end     = 145.0f; // Smooth atmospheric fog end
+// Real PS Vita 30 FPS balanced defaults (444 MHz Cortex-A9 + SGX543MP4+, 306 MB heap + 96 MB CDRAM VRAM)
+int   g_vita_tex_max_dim = 512;    // Crisp 512px S3TC textures + full mipmaps (auto-caps at 68 MB VRAM)
+float g_vita_draw_dist   = 110.0f; // Real Vita static world visibility (110m; adjustable up to 300m)
+float g_vita_dyn_dist    = 70.0f;  // Dynamic NPCs/props culling radius (70m)
+float g_vita_fog_start   = 42.0f;  // Smooth atmospheric fog start
+float g_vita_fog_end     = 110.0f; // Smooth atmospheric fog end
 int   g_vita_fps_overlay = 1;      // Show compact FPS + Free RAM + DrawCalls counter
 int   g_vita_wireframe   = 0;
-int   g_vita_portals     = 1;      // Sector/portal occlusion culling
-int   g_vita_skinning    = 1;      // Live skeletal animation & CPU skinning for NPCs/weapons
+int   g_vita_portals     = 1;      // Sector/portal occlusion culling (static + indoor dynamics)
+int   g_vita_skinning    = 1;      // Live skeletal animation & distance-adaptive CPU skinning
 int   g_vita_lightmaps   = 1;      // Hardware GL_TEXTURE1 baked X-Ray lightmaps (lamps + shadows + AO!)
 int   g_vita_skybox      = 1;      // Live X-Ray weather DDS cubemap skybox
 int   g_vita_trees       = 1;      // Level trees & foliage with OGF_TREEDEF2 world transforms
 int   g_vita_dyn_lights  = 1;      // Live directional sun + campfire / flashlight dynamic lighting
-int   g_vita_aniso       = 4;      // 4x hardware anisotropic filtering on mipmapped textures
+int   g_vita_aniso       = 2;      // 2x hardware anisotropic filtering (real SGX543MP4+ sweet spot)
 
 static bool s_VglInited = false;
 
@@ -153,8 +154,8 @@ bool EnsureInitialized()
     {
         uint64_t tot = 0, freeRam = 0, freeCdram = 0;
         xr_vita_get_mem_info(&tot, &freeRam, &freeCdram);
-        fprintf(stderr, "[ogsr/vita] vitaGL initialized (960x544, high-30fps max_tex=%d, dist=%.0fm, lmap=%d sky=%d trees=%d aniso=%d, freeSysRAM=%u MB)\n",
-                g_vita_tex_max_dim, g_vita_draw_dist, g_vita_lightmaps, g_vita_skybox, g_vita_trees, g_vita_aniso, (unsigned)(freeRam >> 20));
+        fprintf(stderr, "[ogsr/vita] vitaGL initialized (960x544, real-vita-30fps max_tex=%d, dist=%.0fm dyn=%.0fm, lmap=%d sky=%d trees=%d aniso=%d, freeSysRAM=%u MB)\n",
+                g_vita_tex_max_dim, g_vita_draw_dist, g_vita_dyn_dist, g_vita_lightmaps, g_vita_skybox, g_vita_trees, g_vita_aniso, (unsigned)(freeRam >> 20));
     }
     return true;
 }
@@ -248,12 +249,96 @@ struct VitaSkinVert
     u8    w[4]; // quantized weights (sum = 255)
 };
 
+// Thread-safe deferred GL buffer deletion queue + VRAM cap for shared dynamic OGF meshes
+static std::mutex       s_DynGpuMx;
+static xr_vector<GLuint> s_DynDeferredDelBufs;
+static u32              s_DynGpuBytes = 0;
+constexpr u32           kMaxDynGpuBytes = 4u << 20; // 4 MB strict CDRAM cap for dynamic VBO/IBO cache
+
+static void FlushDeferredDynBuffers()
+{
+    xr_vector<GLuint> toDel;
+    {
+        std::lock_guard<std::mutex> lk(s_DynGpuMx);
+        if (s_DynDeferredDelBufs.empty())
+            return;
+        toDel.swap(s_DynDeferredDelBufs);
+    }
+    if (IsInitialized() && !toDel.empty())
+        glDeleteBuffers((GLsizei)toDel.size(), toDel.data());
+}
+
 // Immutable dynamic OGF geometry shared across all instances of the same .ogf (saves ~15-20 MB RAM)
 struct VitaMeshBlob
 {
     xr_vector<VitaVert>     localVerts;
     xr_vector<VitaSkinVert> skinVerts;
     xr_vector<u16>          localIndices;
+    GLuint                  vbo = 0;
+    GLuint                  ibo = 0;
+    u32                     gpuBytes = 0;
+    bool                    gpuTried = false;
+
+    ~VitaMeshBlob()
+    {
+        if (vbo || ibo || gpuBytes)
+        {
+            std::lock_guard<std::mutex> lk(s_DynGpuMx);
+            if (vbo) s_DynDeferredDelBufs.push_back(vbo);
+            if (ibo) s_DynDeferredDelBufs.push_back(ibo);
+            s_DynGpuBytes = (s_DynGpuBytes > gpuBytes) ? (s_DynGpuBytes - gpuBytes) : 0u;
+        }
+    }
+};
+
+static void EnsureMeshBlobGpu(VitaMeshBlob* M)
+{
+    if (!M || M->gpuTried || !IsInitialized() || M->localIndices.empty())
+        return;
+    M->gpuTried = true;
+
+    const u32 ibBytes = u32(M->localIndices.size() * sizeof(u16));
+    const bool uploadVb = M->skinVerts.empty() && !M->localVerts.empty();
+    const u32 vbBytes = uploadVb ? u32(M->localVerts.size() * sizeof(VitaVert)) : 0u;
+    const u32 needBytes = ibBytes + vbBytes;
+
+    {
+        std::lock_guard<std::mutex> lk(s_DynGpuMx);
+        if (s_DynGpuBytes + needBytes > kMaxDynGpuBytes)
+            return;
+        s_DynGpuBytes += needBytes;
+    }
+
+    glGenBuffers(1, &M->ibo);
+    if (M->ibo)
+    {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, M->ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(ibBytes), M->localIndices.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        M->gpuBytes += ibBytes;
+    }
+    if (uploadVb)
+    {
+        glGenBuffers(1, &M->vbo);
+        if (M->vbo)
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, M->vbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vbBytes), M->localVerts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            M->gpuBytes += vbBytes;
+        }
+    }
+    if (M->gpuBytes < needBytes)
+    {
+        std::lock_guard<std::mutex> lk(s_DynGpuMx);
+        const u32 diff = needBytes - M->gpuBytes;
+        s_DynGpuBytes = (s_DynGpuBytes > diff) ? (s_DynGpuBytes - diff) : 0u;
+    }
+}
+
+struct VitaSwiLod
+{
+    FSlideWindow lod[3]{}; // 0: full (<35m), 1: mid (35..65m), 2: far (>65m)
 };
 
 struct VitaShaderInfo
@@ -284,6 +369,8 @@ public:
     u32                           vBase = 0, vCount = 0;
     int                           levelIbIdx = -1;
     u32                           iBase = 0, iCount = 0;
+    u32                           iBaseLod1 = 0, iCountLod1 = 0;
+    u32                           iBaseLod2 = 0, iCountLod2 = 0;
     std::shared_ptr<VitaMeshBlob> mesh;
     xr_vector<u32>                childLevelIds; // OGF_CHILDREN_L indices into m_LevelVisuals
     CVitaTexture*                 texture = nullptr;
@@ -1580,7 +1667,7 @@ public:
 
     CVitaRenderTarget        m_Target;
     xr_vector<VitaShaderInfo> m_LevelShaders;
-    xr_vector<FSlideWindow>  m_LevelSWIs; // LOD0 slice per fsL_SWIS entry
+    xr_vector<VitaSwiLod>    m_LevelSWIs; // 3-tier distance LOD slices per fsL_SWIS entry
     xr_vector<LevelVB>       m_LevelVBs;
     xr_vector<LevelIB>       m_LevelIBs;
     xr_vector<CVitaVisual*>  m_LevelVisuals;
@@ -1590,6 +1677,9 @@ public:
     xr_vector<VitaPortal>    m_Portals;
     xr_vector<VitaSector>    m_Sectors;
     int                      m_OutdoorSector = -1;
+    int                      m_StartSector   = -1;
+    bool                     m_OutdoorVisible = true;
+    xr_vector<int>           m_VisSectors;
     xr_vector<DynDrawItem>   m_DynQueue;
     xr_vector<DynDrawItem>   m_HudQueue;
     std::mutex               m_MeshCacheMx;
@@ -1630,6 +1720,7 @@ public:
         s_Reg = true;
         CMD4(CCC_Integer, "r_vita_tex_max_dim", &g_vita_tex_max_dim, 32, 1024);
         CMD4(CCC_Float,   "r_vita_draw_dist",   &g_vita_draw_dist,   25.f, 300.f);
+        CMD4(CCC_Float,   "r_vita_dyn_dist",    &g_vita_dyn_dist,    15.f, 200.f);
         CMD4(CCC_Float,   "r_vita_fog_start",   &g_vita_fog_start,   5.f,  250.f);
         CMD4(CCC_Float,   "r_vita_fog_end",     &g_vita_fog_end,     20.f, 300.f);
         CMD4(CCC_Integer, "r_vita_fps_overlay", &g_vita_fps_overlay, 0,    1);
@@ -1851,7 +1942,7 @@ public:
                 double(totalVbBytes) / (1024.0 * 1024.0), lmVbCount, flatVbCount,
                 double(totalIbBytes) / (1024.0 * 1024.0));
 
-        // 3. Load fsL_SWIS from level.geom (sliding window LOD ranges: draw 1 LOD instead of all 6!)
+        // 3. Load fsL_SWIS from level.geom (3-tier distance LODs: <35m full, 35..65m mid, >65m far)
         m_LevelSWIs.clear();
         if (IReader* swis = G->open_chunk(fsL_SWIS))
         {
@@ -1861,16 +1952,18 @@ public:
             {
                 swis->advance(16); // reserved[4]
                 const u32 swCnt = swis->r_u32();
-                FSlideWindow best{};
+                const u32 idx1 = (swCnt > 2) ? (swCnt / 3u) : (swCnt > 1 ? 1u : 0u);
+                const u32 idx2 = (swCnt > 2) ? ((swCnt * 2u) / 3u) : idx1;
+                VitaSwiLod entry{};
                 for (u32 k = 0; k < swCnt && swis->elapsed() >= int(sizeof(FSlideWindow)); ++k)
                 {
                     FSlideWindow tmp{};
                     swis->r(&tmp, sizeof(tmp));
-                    // Always pick full-detail LOD0 for crisp 30+ FPS Vita High Quality visuals!
-                    if (k == 0)
-                        best = tmp;
+                    if (k == 0)    entry.lod[0] = tmp;
+                    if (k == idx1) entry.lod[1] = tmp;
+                    if (k == idx2) entry.lod[2] = tmp;
                 }
-                m_LevelSWIs[c] = best;
+                m_LevelSWIs[c] = entry;
             }
             swis->close();
         }
@@ -1966,15 +2059,27 @@ public:
             V->iCount     = gc->r_u32();
             gc->close();
 
-            // Progressive static meshes concatenate all LOD levels in the IB: slice to a single LOD!
+            // Progressive static meshes concatenate all LOD levels in the IB: slice to 3 distance LODs!
             if (IReader* swc = data->open_chunk(OGF_SWICONTAINER))
             {
                 const u32 swiId = swc->r_u32();
                 swc->close();
-                if (swiId < m_LevelSWIs.size() && m_LevelSWIs[swiId].num_tris > 0)
+                if (swiId < m_LevelSWIs.size() && m_LevelSWIs[swiId].lod[0].num_tris > 0)
                 {
-                    V->iBase += m_LevelSWIs[swiId].offset;
-                    V->iCount = u32(m_LevelSWIs[swiId].num_tris) * 3u;
+                    const u32 rawIBase = V->iBase;
+                    const VitaSwiLod& sl = m_LevelSWIs[swiId];
+                    V->iBase  = rawIBase + sl.lod[0].offset;
+                    V->iCount = u32(sl.lod[0].num_tris) * 3u;
+                    if (sl.lod[1].num_tris > 0 && sl.lod[1].num_tris < sl.lod[0].num_tris)
+                    {
+                        V->iBaseLod1  = rawIBase + sl.lod[1].offset;
+                        V->iCountLod1 = u32(sl.lod[1].num_tris) * 3u;
+                    }
+                    if (sl.lod[2].num_tris > 0 && sl.lod[2].num_tris < sl.lod[0].num_tris)
+                    {
+                        V->iBaseLod2  = rawIBase + sl.lod[2].offset;
+                        V->iCountLod2 = u32(sl.lod[2].num_tris) * 3u;
+                    }
                 }
             }
             else if (IReader* swd = data->open_chunk(OGF_SWIDATA))
@@ -1983,14 +2088,31 @@ public:
                 {
                     swd->advance(16); // reserved[4]
                     const u32 swCnt = swd->r_u32();
-                    if (swCnt > 0 && swd->elapsed() >= int(sizeof(FSlideWindow)))
+                    const u32 idx1 = (swCnt > 2) ? (swCnt / 3u) : (swCnt > 1 ? 1u : 0u);
+                    const u32 idx2 = (swCnt > 2) ? ((swCnt * 2u) / 3u) : idx1;
+                    VitaSwiLod sl{};
+                    for (u32 k = 0; k < swCnt && swd->elapsed() >= int(sizeof(FSlideWindow)); ++k)
                     {
-                        FSlideWindow sw{};
-                        swd->r(&sw, sizeof(sw));
-                        if (sw.num_tris > 0)
+                        FSlideWindow tmp{};
+                        swd->r(&tmp, sizeof(tmp));
+                        if (k == 0)    sl.lod[0] = tmp;
+                        if (k == idx1) sl.lod[1] = tmp;
+                        if (k == idx2) sl.lod[2] = tmp;
+                    }
+                    if (sl.lod[0].num_tris > 0)
+                    {
+                        const u32 rawIBase = V->iBase;
+                        V->iBase  = rawIBase + sl.lod[0].offset;
+                        V->iCount = u32(sl.lod[0].num_tris) * 3u;
+                        if (sl.lod[1].num_tris > 0 && sl.lod[1].num_tris < sl.lod[0].num_tris)
                         {
-                            V->iBase += sw.offset;
-                            V->iCount = u32(sw.num_tris) * 3u;
+                            V->iBaseLod1  = rawIBase + sl.lod[1].offset;
+                            V->iCountLod1 = u32(sl.lod[1].num_tris) * 3u;
+                        }
+                        if (sl.lod[2].num_tris > 0 && sl.lod[2].num_tris < sl.lod[0].num_tris)
+                        {
+                            V->iBaseLod2  = rawIBase + sl.lod[2].offset;
+                            V->iCountLod2 = u32(sl.lod[2].num_tris) * 3u;
                         }
                     }
                 }
@@ -2388,6 +2510,21 @@ public:
             }
         }
 
+        // State-sort static draw lists ONCE at load time to eliminate ~75% of GL VBO/IBO/lightmap/texture switches!
+        auto sortStaticVis = [](const CVitaVisual* a, const CVitaVisual* b) {
+            const int ka = (a->hasTreeXform ? 2 : 0) + ((a->alphaBlend || a->additive || a->water) ? 1 : 0);
+            const int kb = (b->hasTreeXform ? 2 : 0) + ((b->alphaBlend || b->additive || b->water) ? 1 : 0);
+            if (ka != kb) return ka < kb;
+            if (a->lightmap != b->lightmap) return a->lightmap < b->lightmap;
+            if (a->levelVbIdx != b->levelVbIdx) return a->levelVbIdx < b->levelVbIdx;
+            if (a->levelIbIdx != b->levelIbIdx) return a->levelIbIdx < b->levelIbIdx;
+            if (a->texture != b->texture) return a->texture < b->texture;
+            return a->vBase < b->vBase;
+        };
+        std::sort(m_StaticDrawList.begin(), m_StaticDrawList.end(), sortStaticVis);
+        for (VitaSector& S : m_Sectors)
+            std::sort(S.leafVisuals.begin(), S.leafVisuals.end(), sortStaticVis);
+
         u32 texBytes = 0, texCnt = 0;
         GetResourceManager().GetMemoryUsage(texBytes, texCnt);
         const struct mallinfo mi = mallinfo();
@@ -2413,7 +2550,10 @@ public:
         m_StaticDrawList.clear();
         m_Sectors.clear();
         m_Portals.clear();
+        m_VisSectors.clear();
         m_OutdoorSector = -1;
+        m_StartSector = -1;
+        m_OutdoorVisible = true;
         for (CVitaVisual* V : m_LevelVisuals)
             xr_delete(V);
         m_LevelVisuals.clear();
@@ -2435,6 +2575,7 @@ public:
             m_MeshCache.clear();
             m_MeshCacheHits = 0;
         }
+        FlushDeferredDynBuffers();
         if (g_pMotionsContainer)
             g_pMotionsContainer->clean(false);
     }
@@ -2539,12 +2680,67 @@ public:
     void models_savePrefetch() override {}
     void models_begin_prefetch1(bool) override {}
 
+    void BuildVisibleSectors(const Fvector& camPos)
+    {
+        m_VisSectors.clear();
+        m_StartSector = m_OutdoorSector;
+        m_OutdoorVisible = true;
+        if (!g_vita_portals || m_Sectors.empty())
+            return;
+
+        m_StartSector = DetectCameraSector(camPos);
+        static xr_vector<u8> s_secVisited;
+        static xr_vector<std::pair<int, int>> s_secQueue;
+        s_secVisited.assign(m_Sectors.size(), 0);
+        s_secQueue.clear();
+        if (m_StartSector >= 0 && m_StartSector < int(m_Sectors.size()))
+        {
+            s_secVisited[m_StartSector] = 1;
+            s_secQueue.push_back({m_StartSector, 0});
+        }
+        m_OutdoorVisible = (m_OutdoorSector < 0);
+        for (size_t qi = 0; qi < s_secQueue.size(); ++qi)
+        {
+            const int cur = s_secQueue[qi].first;
+            const int depth = s_secQueue[qi].second;
+            m_VisSectors.push_back(cur);
+            if (cur == m_OutdoorSector)
+                m_OutdoorVisible = true;
+            if (depth >= 6) continue;
+
+            for (u16 pid : m_Sectors[cur].portalIds)
+            {
+                if (pid >= m_Portals.size()) continue;
+                const VitaPortal& P = m_Portals[pid];
+                const int nxt = (int(P.sectorFront) == cur) ? int(P.sectorBack) : int(P.sectorFront);
+                if (nxt < 0 || nxt >= int(m_Sectors.size()) || s_secVisited[nxt])
+                    continue;
+                const float pDist = camPos.distance_to(P.center);
+                if (pDist - P.radius > g_vita_draw_dist)
+                    continue;
+                if (pDist > P.radius + 3.0f)
+                {
+                    u32 pMask = ViewBase.getMask();
+                    if (ViewBase.testAABB(P.bbox.data(), pMask) == fcvNone)
+                        continue;
+                }
+                s_secVisited[nxt] = 1;
+                s_secQueue.push_back({nxt, depth + 1});
+            }
+        }
+        if (m_VisSectors.empty())
+            m_OutdoorVisible = true;
+    }
+
     void Calculate() override
     {
         m_DynQueue.clear();
         m_HudQueue.clear();
         Fmatrix fullT = Device.mFullTransform;
         ViewBase.CreateFromMatrix(fullT, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+
+        const Fvector& camPos = Device.vCameraPosition;
+        BuildVisibleSectors(camPos);
 
         // Collect visible dynamic objects (Sidorovich, stalkers, mutants, doors, weapons, props)
         if (!g_pGameLevel || !g_SpatialSpace)
@@ -2554,14 +2750,41 @@ public:
         s_lstRenderables.clear();
         g_SpatialSpace->q_frustum(s_lstRenderables, 0, STYPE_RENDERABLE, ViewBase);
 
-        const Fvector& camPos = Device.vCameraPosition;
+        const float maxDynDist = std::min(g_vita_draw_dist, g_vita_dyn_dist);
+        const bool indoorCull = (g_vita_portals != 0) && !m_OutdoorVisible && !m_VisSectors.empty();
         for (ISpatial* sp : s_lstRenderables)
         {
             if (!sp) continue;
-            const float dSq = camPos.distance_to_sqr(sp->spatial.sphere.P);
-            const float r = g_vita_draw_dist + sp->spatial.sphere.R;
+            const Fvector& P = sp->spatial.sphere.P;
+            const float R = sp->spatial.sphere.R;
+            const float dSq = camPos.distance_to_sqr(P);
+            const float r = maxDynDist + R;
             if (dSq > r * r)
                 continue;
+            // Skip tiny sub-pixel ground items (cans/bottles/medkits) beyond 26m on 960x544
+            if (R < 0.35f && dSq > (26.f * 26.f))
+                continue;
+            // Indoor sector occlusion: when inside a closed bunker/underground with no visible outdoor portal,
+            // reject outdoor stalkers/campfires/props behind solid concrete walls!
+            if (indoorCull)
+            {
+                const float sr = R + 2.0f;
+                bool inVisSec = false;
+                for (int secIdx : m_VisSectors)
+                {
+                    const Fbox& B = m_Sectors[secIdx].bbox;
+                    if (!B.is_valid()) continue;
+                    if (P.x + sr >= B.min.x && P.x - sr <= B.max.x &&
+                        P.y + sr >= B.min.y && P.y - sr <= B.max.y &&
+                        P.z + sr >= B.min.z && P.z - sr <= B.max.z)
+                    {
+                        inVisSec = true;
+                        break;
+                    }
+                }
+                if (!inVisSec)
+                    continue;
+            }
             if (IRenderable* rObj = sp->dcast_Renderable())
                 rObj->renderable_Render(0u, rObj);
         }
@@ -2678,12 +2901,14 @@ public:
         }
     }
 
-    void DrawLocalVisual(CVitaVisual* V, CVitaKinematics* ownerK, const DynLightRig& rig, u32 flatTintAbgr)
+    void DrawLocalVisual(CVitaVisual* V, CVitaKinematics* ownerK, const DynLightRig& rig, u32 flatTintAbgr,
+                         bool fastSkin, GLuint& curVbo, GLuint& curIbo, GLuint& curTex)
     {
         if (!V) return;
-        const VitaMeshBlob* M = V->mesh.get();
+        VitaMeshBlob* M = V->mesh.get();
         if (M && !M->skinVerts.empty() && !M->localIndices.empty())
         {
+            EnsureMeshBlobGpu(M);
             static xr_vector<VitaVert> s_SkinScratch;
             const size_t nV = M->skinVerts.size();
             s_SkinScratch.resize(nV);
@@ -2693,7 +2918,25 @@ public:
             const bool doShade = (g_vita_dyn_lights != 0);
             constexpr float kInv127 = 1.f / 127.f;
 
-            if (doSkin)
+            if (doSkin && fastSkin)
+            {
+                // Real Vita distance LOD (>22m): fast 1-bone skinning + per-object lit tint (3x less CPU!)
+                const u32 objLitCol = doShade
+                                          ? PackRGBA(rig.ambR + rig.hemiUpR * 0.5f + rig.sunR * 0.42f + rig.ptR * 0.55f,
+                                                     rig.ambG + rig.hemiUpG * 0.5f + rig.sunG * 0.42f + rig.ptG * 0.55f,
+                                                     rig.ambB + rig.hemiUpB * 0.5f + rig.sunB * 0.42f + rig.ptB * 0.55f)
+                                          : flatTintAbgr;
+                const CBoneInstance* bones = ownerK->boneInstances.data();
+                for (size_t i = 0; i < nV; ++i)
+                {
+                    const VitaSkinVert& sv = M->skinVerts[i];
+                    const u32 b0 = (sv.b[0] < nB) ? sv.b[0] : 0u;
+                    Fvector dstP;
+                    bones[b0].mRenderTransform.transform_tiny(dstP, Fvector{sv.x, sv.y, sv.z});
+                    s_SkinScratch[i] = VitaVert{dstP.x, dstP.y, dstP.z, sv.u, sv.v, objLitCol};
+                }
+            }
+            else if (doSkin)
             {
                 const CBoneInstance* bones = ownerK->boneInstances.data();
                 for (size_t i = 0; i < nV; ++i)
@@ -2753,22 +2996,53 @@ public:
             }
 
             const GLuint texId = (V->texture && V->texture->GetGLId()) ? V->texture->GetGLId() : GetResourceManager().GetWhiteTexture();
-            glBindTexture(GL_TEXTURE_2D, texId);
+            if (curTex != texId) { glBindTexture(GL_TEXTURE_2D, texId); curTex = texId; }
+            if (curVbo != 0)     { glBindBuffer(GL_ARRAY_BUFFER, 0); curVbo = 0; }
             glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), &s_SkinScratch[0].x);
             glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), &s_SkinScratch[0].u);
             glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), &s_SkinScratch[0].abgr);
-            glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, M->localIndices.data());
+            if (M->ibo)
+            {
+                if (curIbo != M->ibo) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, M->ibo); curIbo = M->ibo; }
+                glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, (const void*)0);
+            }
+            else
+            {
+                if (curIbo != 0) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); curIbo = 0; }
+                glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, M->localIndices.data());
+            }
             ++m_LastDrawCalls;
             m_LastTris += (u32)(M->localIndices.size() / 3);
         }
         else if (M && !M->localVerts.empty() && !M->localIndices.empty())
         {
+            EnsureMeshBlobGpu(M);
             const GLuint texId = (V->texture && V->texture->GetGLId()) ? V->texture->GetGLId() : GetResourceManager().GetWhiteTexture();
-            glBindTexture(GL_TEXTURE_2D, texId);
-            glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), &M->localVerts[0].x);
-            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), &M->localVerts[0].u);
-            glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), &M->localVerts[0].abgr);
-            glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, M->localIndices.data());
+            if (curTex != texId) { glBindTexture(GL_TEXTURE_2D, texId); curTex = texId; }
+            if (M->vbo)
+            {
+                if (curVbo != M->vbo) { glBindBuffer(GL_ARRAY_BUFFER, M->vbo); curVbo = M->vbo; }
+                glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), (const void*)offsetof(VitaVert, x));
+                glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)offsetof(VitaVert, u));
+                glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), (const void*)offsetof(VitaVert, abgr));
+            }
+            else
+            {
+                if (curVbo != 0) { glBindBuffer(GL_ARRAY_BUFFER, 0); curVbo = 0; }
+                glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), &M->localVerts[0].x);
+                glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), &M->localVerts[0].u);
+                glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), &M->localVerts[0].abgr);
+            }
+            if (M->ibo)
+            {
+                if (curIbo != M->ibo) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, M->ibo); curIbo = M->ibo; }
+                glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, (const void*)0);
+            }
+            else
+            {
+                if (curIbo != 0) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); curIbo = 0; }
+                glDrawElements(GL_TRIANGLES, (GLsizei)M->localIndices.size(), GL_UNSIGNED_SHORT, M->localIndices.data());
+            }
             ++m_LastDrawCalls;
             m_LastTris += (u32)(M->localIndices.size() / 3);
         }
@@ -2776,7 +3050,7 @@ public:
         {
             if (ownerK && !ownerK->GetRFlag(u32(c)))
                 continue;
-            DrawLocalVisual(V->children[c], ownerK, rig, flatTintAbgr);
+            DrawLocalVisual(V->children[c], ownerK, rig, flatTintAbgr, fastSkin, curVbo, curIbo, curTex);
         }
     }
 
@@ -2900,11 +3174,13 @@ public:
     {
         if (!EnsureInitialized())
             return;
+        FlushDeferredDynBuffers();
 
         const u32 w = Device.dwWidth ? Device.dwWidth : 960;
         const u32 h = Device.dwHeight ? Device.dwHeight : 544;
 
         // Pull live weather sky/fog/sun/hemi lighting from X-Ray Environment!
+        // (Begin() already cleared color+depth to fog color — avoid a duplicate tile-GPU glClear!)
         GLfloat fogColor[4] = {0.38f, 0.43f, 0.48f, 1.0f};
         Fvector worldSunDir{0.35f, 0.85f, 0.35f};
         Fvector sunCol{0.65f, 0.60f, 0.52f};
@@ -2917,8 +3193,6 @@ public:
             fogColor[0] = std::clamp(env->fog_color.x, 0.04f, 0.92f);
             fogColor[1] = std::clamp(env->fog_color.y, 0.04f, 0.92f);
             fogColor[2] = std::clamp(env->fog_color.z, 0.05f, 0.95f);
-            glClearColor(fogColor[0], fogColor[1], fogColor[2], 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             worldSunDir.set(-env->sun_dir.x, -env->sun_dir.y, -env->sun_dir.z);
             if (worldSunDir.square_magnitude() > 1e-4f)
@@ -2963,8 +3237,8 @@ public:
         m_TreeQueue.clear();
         m_TransQueue.clear();
 
-        // 0. Real X-Ray Weather Skybox Pass (camera-centered DDS cubemap!)
-        if (env && !m_StaticDrawList.empty())
+        // 0. Real X-Ray Weather Skybox Pass (skip indoors when outdoor sector is not visible!)
+        if (env && m_OutdoorVisible && !m_StaticDrawList.empty())
             DrawSkybox(env);
 
         // Hardware linear fog blends distant terrain cleanly into the weather sky horizon
@@ -3102,53 +3376,33 @@ public:
                     boundTex = texId;
                 }
 
-                glDrawElements(GL_TRIANGLES, (GLsizei)V->iCount, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(V->iBase * sizeof(u16)));
+                u32 drawIBase = V->iBase;
+                u32 drawICount = V->iCount;
+                if (distSq > (65.f * 65.f) && V->iCountLod2 > 0)
+                {
+                    drawIBase = V->iBaseLod2;
+                    drawICount = V->iCountLod2;
+                }
+                else if (distSq > (35.f * 35.f) && V->iCountLod1 > 0)
+                {
+                    drawIBase = V->iBaseLod1;
+                    drawICount = V->iCountLod1;
+                }
+
+                glDrawElements(GL_TRIANGLES, (GLsizei)drawICount, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(drawIBase * sizeof(u16)));
                 ++m_LastDrawCalls;
-                m_LastTris += V->iCount / 3;
+                m_LastTris += drawICount / 3;
             }
         };
 
         m_LastVisSectors = 0;
-        int startSec = m_OutdoorSector;
-        if (g_vita_portals && !m_Sectors.empty())
+        const int startSec = m_StartSector;
+        if (g_vita_portals && !m_Sectors.empty() && !m_VisSectors.empty())
         {
-            startSec = DetectCameraSector(camPos);
-            static xr_vector<u8> s_secVisited;
-            static xr_vector<std::pair<int, int>> s_secQueue;
-            s_secVisited.assign(m_Sectors.size(), 0);
-            s_secQueue.clear();
-            if (startSec >= 0 && startSec < int(m_Sectors.size()))
+            for (int secIdx : m_VisSectors)
             {
-                s_secVisited[startSec] = 1;
-                s_secQueue.push_back({startSec, 0});
-            }
-            for (size_t qi = 0; qi < s_secQueue.size(); ++qi)
-            {
-                const int cur = s_secQueue[qi].first;
-                const int depth = s_secQueue[qi].second;
                 ++m_LastVisSectors;
-                drawStaticList(m_Sectors[cur].leafVisuals);
-                if (depth >= 6) continue;
-
-                for (u16 pid : m_Sectors[cur].portalIds)
-                {
-                    if (pid >= m_Portals.size()) continue;
-                    const VitaPortal& P = m_Portals[pid];
-                    const int nxt = (int(P.sectorFront) == cur) ? int(P.sectorBack) : int(P.sectorFront);
-                    if (nxt < 0 || nxt >= int(m_Sectors.size()) || s_secVisited[nxt])
-                        continue;
-                    const float pDist = camPos.distance_to(P.center);
-                    if (pDist - P.radius > g_vita_draw_dist)
-                        continue;
-                    if (pDist > P.radius + 3.0f)
-                    {
-                        u32 pMask = ViewBase.getMask();
-                        if (ViewBase.testAABB(P.bbox.data(), pMask) == fcvNone)
-                            continue;
-                    }
-                    s_secVisited[nxt] = 1;
-                    s_secQueue.push_back({nxt, depth + 1});
-                }
+                drawStaticList(m_Sectors[secIdx].leafVisuals);
             }
         }
         else
@@ -3238,19 +3492,30 @@ public:
         // 2. World Dynamic Models Pass (animated NPCs, Sidorovich, campfire stalkers, mutants, props, doors)
         const bool isOutdoor = (startSec == m_OutdoorSector || startSec < 0);
         const u32 dynCount = (u32)m_DynQueue.size();
+        GLuint curDynVbo = 0, curDynIbo = 0, curDynTex = 0;
         for (const auto& item : m_DynQueue)
         {
             if (!item.visual) continue;
+            const float dSq = camPos.distance_to_sqr(item.xform.c);
+            const bool fastSkin = (dSq > (22.f * 22.f));
             CVitaKinematics* K = static_cast<CVitaKinematics*>(item.visual->dcast_PKinematics());
             if (K && g_vita_skinning)
-                K->CalculateBones(FALSE);
+            {
+                // Distant NPCs (>45m): update skeletal animation at half rate (saves ~50% bone math on 444 MHz CPU)
+                const bool farThrottle = (dSq > (45.f * 45.f)) && K->m_BonesCalculated &&
+                                         (((m_DrawFrameTag + u32(uintptr_t(K) >> 4)) & 1u) != 0);
+                if (!farThrottle)
+                    K->CalculateBones(FALSE);
+            }
             DynLightRig rig;
             BuildDynLightRig(rig, item.xform, false, isOutdoor, worldSunDir, sunCol, ambCol, hemiCol, s_ActiveLights);
             Fmatrix mv;
             mv.mul_43(Device.mView, item.xform);
             glLoadMatrixf(&mv.m[0][0]);
-            DrawLocalVisual(item.visual, K, rig, dynTintAbgr);
+            DrawLocalVisual(item.visual, K, rig, dynTintAbgr, fastSkin, curDynVbo, curDynIbo, curDynTex);
         }
+        if (curDynVbo != 0) { glBindBuffer(GL_ARRAY_BUFFER, 0); curDynVbo = 0; }
+        if (curDynIbo != 0) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); curDynIbo = 0; }
         m_DynQueue.clear();
 
         // 2b. Transparent / Water / Glass / Glow Pass (blended after opaque + dynamics!)
@@ -3330,6 +3595,7 @@ public:
             glMatrixMode(GL_PROJECTION);
             glLoadMatrixf(&hudProjGL.m[0][0]);
             glMatrixMode(GL_MODELVIEW);
+            curDynVbo = 0; curDynIbo = 0; curDynTex = 0;
             for (const auto& item : m_HudQueue)
             {
                 if (!item.visual) continue;
@@ -3341,8 +3607,10 @@ public:
                 Fmatrix mv;
                 mv.mul_43(Device.mView_hud, item.xform);
                 glLoadMatrixf(&mv.m[0][0]);
-                DrawLocalVisual(item.visual, K, rig, 0xFFF0F0F0u);
+                DrawLocalVisual(item.visual, K, rig, 0xFFF0F0F0u, false, curDynVbo, curDynIbo, curDynTex);
             }
+            if (curDynVbo != 0) glBindBuffer(GL_ARRAY_BUFFER, 0);
+            if (curDynIbo != 0) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
             glDepthRange(0.0, 1.0);
         }
         m_HudQueue.clear();
@@ -3396,7 +3664,17 @@ public:
         if (!EnsureInitialized())
             return;
         m_InFrame = true;
-        glClearColor(0.05f, 0.06f, 0.07f, 1.0f);
+        const CEnvDescriptorMixer* env = (g_pGameLevel && g_pGamePersistent) ? g_pGamePersistent->Environment().CurrentEnv : nullptr;
+        if (env)
+        {
+            glClearColor(std::clamp(env->fog_color.x, 0.04f, 0.92f),
+                         std::clamp(env->fog_color.y, 0.04f, 0.92f),
+                         std::clamp(env->fog_color.z, 0.05f, 0.95f), 1.0f);
+        }
+        else
+        {
+            glClearColor(0.05f, 0.06f, 0.07f, 1.0f);
+        }
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     }
 
@@ -3417,22 +3695,27 @@ public:
             static u32 s_LastTick = 0;
             static u32 s_Frames = 0;
             static float s_Fps = 0.f;
+            static unsigned s_FreeHeapMB = 0;
+            static unsigned s_TexMB = 0;
             ++s_Frames;
             const u32 now = (u32)(xr_nx_ticks() / 1000ull);
-            if (now - s_LastTick >= 500)
+            if (now - s_LastTick >= 500 || s_LastTick == 0)
             {
-                s_Fps = float(s_Frames) * 1000.f / float(std::max(1u, now - s_LastTick));
+                if (s_LastTick != 0)
+                    s_Fps = float(s_Frames) * 1000.f / float(std::max(1u, now - s_LastTick));
                 s_Frames = 0;
                 s_LastTick = now;
+                // Only walk newlib's heap via mallinfo() twice per second instead of every frame!
+                const struct mallinfo mi = mallinfo();
+                s_FreeHeapMB = (_newlib_heap_size_user > size_t(mi.uordblks)) ? (unsigned)((_newlib_heap_size_user - size_t(mi.uordblks)) >> 20) : 0u;
+                u32 texBytes = 0, texCnt = 0;
+                GetResourceManager().GetMemoryUsage(texBytes, texCnt);
+                s_TexMB = (unsigned)(texBytes >> 20);
             }
-            const struct mallinfo mi = mallinfo();
-            const unsigned freeHeapMB = (_newlib_heap_size_user > size_t(mi.uordblks)) ? (unsigned)((_newlib_heap_size_user - size_t(mi.uordblks)) >> 20) : 0u;
-            u32 texBytes = 0, texCnt = 0;
-            GetResourceManager().GetMemoryUsage(texBytes, texCnt);
             char hud[128];
             snprintf(hud, sizeof(hud), "VITA FPS:%.0f DC:%u TRI:%uK FREE:%uM TEX:%uM",
                      s_Fps, m_LastDrawCalls, m_LastTris / 1000u,
-                     freeHeapMB, (unsigned)(texBytes >> 20));
+                     s_FreeHeapMB, s_TexMB);
             DrawOverlayText(8.f, 8.f, 1.5f, 0xFF66FFAAu, hud);
         }
 

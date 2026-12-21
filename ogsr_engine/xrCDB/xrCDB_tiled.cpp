@@ -41,7 +41,7 @@ namespace
 constexpr u32 kTiledCacheMagic = 0x54444358u; // 'XCDT'
 constexpr u32 kTiledCacheVersion = (sizeof(void*) == 8) ? 1u : 101u;
 #ifdef __vita__
-constexpr float kTileSize = 32.f; // PS Vita: 32m tiles keep max tile <= 1.2 MB (prevents newlib heap fragmentation OOM!)
+constexpr float kTileSize = 16.f; // PS Vita: 16m tiles keep max tile <= 350 KB (eliminates newlib heap fragmentation OOM!)
 #else
 constexpr float kTileSize = 256.f;
 #endif

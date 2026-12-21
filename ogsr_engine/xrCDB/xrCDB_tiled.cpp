@@ -40,7 +40,11 @@ namespace
 {
 constexpr u32 kTiledCacheMagic = 0x54444358u; // 'XCDT'
 constexpr u32 kTiledCacheVersion = (sizeof(void*) == 8) ? 1u : 101u;
+#ifdef __vita__
+constexpr float kTileSize = 32.f; // PS Vita: 32m tiles keep max tile <= 1.2 MB (prevents newlib heap fragmentation OOM!)
+#else
 constexpr float kTileSize = 256.f;
+#endif
 constexpr u32 kMaxTiles = 65536;
 constexpr u32 kEvictProtectTicks = 300; // ~5s at 60fps: recently-touched tiles are hot even outside the bubble
 
@@ -538,12 +542,17 @@ bool TILE_GRID::make_ready(TILE& t, bool sync)
         return true;
     }
 
+#ifdef __vita__
+    Msg("![CDB tiles] Vita tile load skipped (OOM or IO) — skipping rebuild_tile to prevent OOM crash");
+    return false;
+#else
     Msg("![CDB tiles] tile load FAILED (offset %llu, %u nodes) — rebuilding from resident tris", t.file_offset, t.file_nodes);
     if (rebuild_tile(t))
         return true;
 
     Msg("![CDB tiles] tile REBUILD failed — collision hole possible!");
     return false;
+#endif
 }
 
 void TILE_GRID::preload_all(const Fvector* focus)

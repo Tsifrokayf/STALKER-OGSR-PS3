@@ -200,7 +200,11 @@ static void __stdcall build_callback(Fvector* V, const size_t Vcnt, CDB::TRI* T,
 // resident 1.3GB vs 3.7GB, zero rebuilds/mismatches; first visit bakes the cache.
 int psCDB_Tiles = 1;
 int psCDB_TileBudget = 512; // MB of resident tile trees before LRU eviction
+#ifdef __vita__
+int psCDB_TileRadius = 64;  // PS Vita: tight 64m streaming bubble to keep RAM flat
+#else
 int psCDB_TileRadius = 300; // m: prefetch/pin bubble around the camera
+#endif
 
 void CObjectSpace::UpdateStreaming(const Fvector& focus)
 {

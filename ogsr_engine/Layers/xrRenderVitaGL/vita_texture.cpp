@@ -412,20 +412,36 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
     }
     else
     {
-        xr_vector<u8> rgba(size_t(w) * size_t(h) * 4u);
-        const u8* src = static_cast<const u8*>(R->pointer());
-        for (size_t i = 0, n = size_t(w) * size_t(h); i < n; ++i)
+        u32 dw = w, dh = h;
+        u32 step = 1;
+        while ((dw > maxDim || dh > maxDim) && dw >= 16 && dh >= 16)
         {
-            const u8 c0 = src[i * bppBytes + 0];
-            const u8 c1 = src[i * bppBytes + 1];
-            const u8 c2 = src[i * bppBytes + 2];
-            const u8 c3 = (bppBytes == 4) ? src[i * bppBytes + 3] : 255u;
-            rgba[i * 4 + 0] = swapBR ? c2 : c0;
-            rgba[i * 4 + 1] = c1;
-            rgba[i * 4 + 2] = swapBR ? c0 : c2;
-            rgba[i * 4 + 3] = c3;
+            dw >>= 1;
+            dh >>= 1;
+            step <<= 1;
         }
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        xr_vector<u8> rgba(size_t(dw) * size_t(dh) * 4u);
+        const u8* src = static_cast<const u8*>(R->pointer());
+        for (u32 y = 0; y < dh; ++y)
+        {
+            const u32 sy = y * step;
+            for (u32 x = 0; x < dw; ++x)
+            {
+                const size_t si = (size_t(sy) * size_t(w) + size_t(x * step)) * bppBytes;
+                const size_t di = (size_t(y) * size_t(dw) + size_t(x)) * 4u;
+                const u8 c0 = src[si + 0];
+                const u8 c1 = src[si + 1];
+                const u8 c2 = src[si + 2];
+                const u8 c3 = (bppBytes == 4) ? src[si + 3] : 255u;
+                rgba[di + 0] = swapBR ? c2 : c0;
+                rgba[di + 1] = c1;
+                rgba[di + 2] = swapBR ? c0 : c2;
+                rgba[di + 3] = c3;
+            }
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)dw, (GLsizei)dh, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        w = dw;
+        h = dh;
         totalMem = rgba.size();
     }
 

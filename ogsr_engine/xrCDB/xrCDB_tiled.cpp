@@ -383,32 +383,14 @@ bool TILE_GRID::load_tile(TILE& t)
     CTimer timer;
     timer.Start();
 
-    AABBNoLeafNode* nodes = new AABBNoLeafNode[t.file_nodes];
-    bool ok;
-    {
-        std::lock_guard<std::mutex> io(io_lock);
-        ok = 0 == _fseeki64(file, (s64)t.file_offset, SEEK_SET) && read_all(file, nodes, (size_t)t.file_nodes * sizeof(AABBNoLeafNode));
-    }
-    ok = ok && fixup_nodes(nodes, t.file_nodes, tris_count);
-    if (!ok)
-    {
-        delete[] nodes;
-        return false;
-    }
-
-    t.nodes = nodes;
-    t.nb_nodes = t.file_nodes;
-    t.state.store(TILE::S_READY, std::memory_order_release);
-    resident_bytes.fetch_add((size_t)t.nb_nodes * sizeof(AABBNoLeafNode), std::memory_order_relaxed);
-    touch(t);
-
+    const size_t needBytes = (size_t)t.file_nodes * sizeof(AABBNoLeafNode);
 #ifdef __vita__
-    // PS Vita hard cap: keep resident CDB tile trees <= 40 MB (holds all 8 active Cordon tiles = 35 MB with ZERO thrash & fragmentation!)
-    constexpr size_t kVitaTileCap = 40u << 20;
-    if (resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap)
-    {
-        const u32 curIdx = (u32)(&t - tiles.get());
-        for (u32 pass = 0; pass < 4 && resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap; ++pass)
+    // PS Vita hard cap: keep resident CDB tile trees <= 24 MB AND evict LRU tiles BEFORE allocating
+    // so newlib heap never fragments or OOM-crashes when walking into new outdoor tiles!
+    constexpr size_t kVitaTileCap = 24u << 20;
+    const u32 curIdx = (u32)(&t - tiles.get());
+    auto evictVitaLru = [&](size_t targetBytes) {
+        for (u32 pass = 0; pass < 12 && resident_bytes.load(std::memory_order_relaxed) > targetBytes; ++pass)
         {
             u32 victim = u32(-1);
             u32 bestUse = u32(-1);
@@ -442,7 +424,46 @@ bool TILE_GRID::load_tile(TILE& t)
             }
             v.lock.unlock();
         }
+    };
+    if (resident_bytes.load(std::memory_order_relaxed) + needBytes > kVitaTileCap)
+        evictVitaLru(kVitaTileCap > needBytes ? (kVitaTileCap - needBytes) : 0u);
+
+    AABBNoLeafNode* nodes = new (std::nothrow) AABBNoLeafNode[t.file_nodes];
+    if (!nodes)
+    {
+        // Emergency eviction: free all other non-locked CDB tiles and retry once!
+        evictVitaLru(0u);
+        nodes = new (std::nothrow) AABBNoLeafNode[t.file_nodes];
+        if (!nodes)
+        {
+            Msg("! [CDB tiles] Vita OOM skipped tile %u (%.2f MB)", curIdx, needBytes / (1024.f * 1024.f));
+            return false;
+        }
     }
+#else
+    AABBNoLeafNode* nodes = new AABBNoLeafNode[t.file_nodes];
+#endif
+    bool ok;
+    {
+        std::lock_guard<std::mutex> io(io_lock);
+        ok = 0 == _fseeki64(file, (s64)t.file_offset, SEEK_SET) && read_all(file, nodes, needBytes);
+    }
+    ok = ok && fixup_nodes(nodes, t.file_nodes, tris_count);
+    if (!ok)
+    {
+        delete[] nodes;
+        return false;
+    }
+
+    t.nodes = nodes;
+    t.nb_nodes = t.file_nodes;
+    t.state.store(TILE::S_READY, std::memory_order_release);
+    resident_bytes.fetch_add(needBytes, std::memory_order_relaxed);
+    touch(t);
+
+#ifdef __vita__
+    if (resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap)
+        evictVitaLru(kVitaTileCap);
 #endif
 
     const u32 n = stat_loads.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -581,7 +602,7 @@ void TILE_GRID::preload_all(const Fvector* focus)
 void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, float bubble_radius, BOOL verbose)
 {
 #ifdef __vita__
-    budget_bytes = std::min(budget_bytes, size_t(40u << 20)); // keep CDB tile cache <= 40 MB on PS Vita (zero CPHWorld thrash!)
+    budget_bytes = std::min(budget_bytes, size_t(24u << 20)); // keep CDB tile cache <= 24 MB on PS Vita
 #endif
     const u32 now = tick.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!file)
@@ -592,7 +613,13 @@ void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, floa
 
     // prefetch the bubble (one async task in flight; the sync-load path in the
     // queries stays as the correctness fallback)
-    if (!prefetch_inflight.load(std::memory_order_relaxed))
+    // On PS Vita: skip aggressive background prefetch when resident_bytes >= 14 MB so we don't fragment LPDDR2 heap!
+#ifdef __vita__
+    const bool allowPrefetch = (resident_bytes.load(std::memory_order_relaxed) < (14u << 20));
+#else
+    const bool allowPrefetch = true;
+#endif
+    if (allowPrefetch && !prefetch_inflight.load(std::memory_order_relaxed))
     {
         xr_vector<u32> want;
         for (int iz = bz0; iz <= bz1; ++iz)

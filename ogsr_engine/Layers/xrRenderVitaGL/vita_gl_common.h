@@ -55,5 +55,6 @@ inline u32 D3DColorToGL(u32 d3d)
 bool EnsureInitialized();
 void Shutdown();
 bool IsInitialized();
+bool IsGLThread();
 
 } // namespace VitaGL

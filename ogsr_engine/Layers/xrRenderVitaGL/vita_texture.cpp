@@ -268,13 +268,19 @@ CVitaTexture::~CVitaTexture()
 
 void CVitaTexture::Unload()
 {
-    if (m_TexId)
+    m_PendingUpload.store(false, std::memory_order_release);
+    const GLuint id = m_TexId.exchange(0u, std::memory_order_acq_rel);
+    if (id)
     {
         if (IsInitialized())
-            glDeleteTextures(1, &m_TexId);
-        m_TexId = 0;
+        {
+            if (IsGLThread())
+                glDeleteTextures(1, &id);
+            else
+                GetResourceManager().EnqueueDeferredDelete(id);
+        }
     }
-    m_MemBytes = 0;
+    m_MemBytes.store(0u, std::memory_order_relaxed);
 }
 
 void CVitaTexture::CreateFromRGBA(const void* rgba, u32 w, u32 h, bool clamp)
@@ -283,8 +289,9 @@ void CVitaTexture::CreateFromRGBA(const void* rgba, u32 w, u32 h, bool clamp)
     if (!rgba || w == 0 || h == 0 || !EnsureInitialized())
         return;
 
-    glGenTextures(1, &m_TexId);
-    glBindTexture(GL_TEXTURE_2D, m_TexId);
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
@@ -294,7 +301,8 @@ void CVitaTexture::CreateFromRGBA(const void* rgba, u32 w, u32 h, bool clamp)
     m_OrigWidth = m_GpuWidth = w;
     m_OrigHeight = m_GpuHeight = h;
     m_HasAlpha = true;
-    m_MemBytes = size_t(w) * size_t(h) * 4u;
+    m_MemBytes.store(size_t(w) * size_t(h) * 4u, std::memory_order_relaxed);
+    m_TexId.store(id, std::memory_order_release);
 }
 
 bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
@@ -354,24 +362,36 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
         return false;
     }
 
-    // High-quality 30 FPS mode (512px for terrain/weapons/sky, 256px for walls/characters/props)
-    // with strict atomic VRAM cap (~22-24 MB TEX) so VB(31.6M)+IB(18.4M)+TEX(23M)=73M fits 100% inside 92 MB CDRAM
-    // with ZERO spill into newlib LPDDR2 heap (keeping 35-55 MB FREE RAM for saves/loading/outdoor CDB)!
+    // Balanced PS Vita VRAM policy:
+    // - Terrain macro maps (terrain\*) NEVER get crushed to 128px/256px! Keep full native 1024-2048px
+    //   (1024x1024 DXT1 is only 512 KB, 2048x2048 DXT1 is 2 MB — huge sharpness gain at ZERO FPS cost!).
+    // - First-person weapons & sky keep crisp 512px.
+    // - World/prop/NPC textures step 256px -> 128px -> 64px so total TEX stays ~22-26 MB inside 92 MB CDRAM
+    //   (with 50 MB level VB+IB, leaving 16+ MB free CDRAM headroom when exploring outdoors!).
+    const std::string normName = NormalizeTexName(m_Name.c_str());
+    const bool isTerrain = (normName.rfind("terrain\\", 0) == 0);
+    const bool isWpnOrSky = (normName.rfind("wpn\\", 0) == 0) || (normName.rfind("sky\\", 0) == 0);
     u32 maxDim = allowPotatoDownscale ? u32(std::clamp(g_vita_tex_max_dim, 32, 1024)) : 1024u;
-    if (allowPotatoDownscale)
+    if (isTerrain)
     {
-        const std::string normName = NormalizeTexName(m_Name.c_str());
-        const bool isHero =
-            (normName.rfind("terrain\\", 0) == 0) ||
-            (normName.rfind("wpn\\", 0) == 0) ||
-            (normName.rfind("sky\\", 0) == 0);
+        maxDim = 2048u;
+    }
+    else if (allowPotatoDownscale)
+    {
         const size_t usedTex = GetResourceManager().GetTotalBytesApprox();
-        if (!isHero)
+        if (isWpnOrSky)
+        {
+            if (usedTex >= (26u << 20))
+                maxDim = std::min(maxDim, 256u);
+        }
+        else
+        {
             maxDim = std::min(maxDim, 256u);
-        if (usedTex >= (18u << 20))
-            maxDim = std::min(maxDim, 128u);
-        else if (usedTex >= (12u << 20))
-            maxDim = std::min(maxDim, 256u);
+            if (usedTex >= (24u << 20))
+                maxDim = std::min(maxDim, 64u);
+            else if (usedTex >= (10u << 20))
+                maxDim = std::min(maxDim, 128u);
+        }
     }
 
     u32 w = hdr.width;
@@ -395,8 +415,9 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
     if (!EnsureInitialized())
         return false;
 
-    glGenTextures(1, &m_TexId);
-    glBindTexture(GL_TEXTURE_2D, m_TexId);
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
@@ -405,7 +426,7 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
     size_t totalMem = 0;
     if (compressedFmt != 0)
     {
-        // Zero-copy upload of crisp 512px S3TC mip-0 straight into Vita CDRAM VRAM!
+        // Zero-copy upload of crisp S3TC mip-0 straight into Vita CDRAM VRAM!
         // (vitaGL allocates single-level SceGxmTexture on glCompressedTexImage2D level 0; level > 0 crashes!)
         glCompressedTexImage2D(GL_TEXTURE_2D, 0, compressedFmt, (GLsizei)w, (GLsizei)h, 0, (GLsizei)dataSz, R->pointer());
         totalMem = dataSz;
@@ -445,10 +466,34 @@ bool CVitaTexture::LoadDDS(IReader* R, bool allowPotatoDownscale)
         totalMem = rgba.size();
     }
 
-    m_MemBytes = totalMem;
     m_GpuWidth = w;
     m_GpuHeight = h;
+    m_MemBytes.store(totalMem, std::memory_order_relaxed);
+    m_TexId.store(id, std::memory_order_release);
+    if (isTerrain)
+    {
+        fprintf(stderr, "[ogsr/vita] terrain tex '%s': %ux%u (orig %ux%u, %u KB)\n",
+                normName.c_str(), w, h, m_OrigWidth, m_OrigHeight, (unsigned)(totalMem >> 10));
+        fflush(stderr);
+    }
     return true;
+}
+
+bool CVitaTexture::UploadPending()
+{
+    if (!m_PendingUpload.exchange(false, std::memory_order_acq_rel))
+        return false;
+    if (m_PendingFile.empty() || !IsGLThread())
+        return false;
+    IReader* R = FS.r_open(m_PendingFile.c_str());
+    if (!R)
+        return false;
+    const bool ok = LoadDDS(R, m_PendingDownscale);
+    if (ok)
+        m_LoadedName = m_PendingFile;
+    FS.r_close(R);
+    m_PendingFile.clear();
+    return ok;
 }
 
 void CVitaTexture::Load(const char* Name)
@@ -503,6 +548,28 @@ void CVitaTexture::Load(const char* Name)
     if (!R)
         return;
 
+    // vitaGL is strictly single-threaded: when seqParallel worker threads spawn new NPCs/weapons outdoors,
+    // NEVER invoke glGenTextures/glCompressedTexImage2D off the GL thread! Parse DDS header dimensions now
+    // and defer the GPU upload to the main GL thread at the start of the next frame!
+    if (!IsGLThread())
+    {
+        if (R->length() >= int(4 + sizeof(DDSHeader)) && R->r_u32() == kDDSMagic)
+        {
+            DDSHeader hdr{};
+            R->r(&hdr, sizeof(hdr));
+            if (hdr.size == 124 && hdr.width > 0 && hdr.height > 0)
+            {
+                m_OrigWidth = hdr.width;
+                m_OrigHeight = hdr.height;
+                m_PendingFile = fn;
+                m_PendingDownscale = !isUI;
+                m_PendingUpload.store(true, std::memory_order_release);
+            }
+        }
+        FS.r_close(R);
+        return;
+    }
+
     if (LoadDDS(R, !isUI))
         m_LoadedName = fn;
     FS.r_close(R);
@@ -551,8 +618,125 @@ CVitaTexture* CVitaResourceManager::GetOrLoad(const char* name, bool /*isUI*/)
         xr_delete(tex);
         return it->second;
     }
-    m_TotalBytes.fetch_add(tex->GetMemBytes(), std::memory_order_relaxed);
+    if (tex->GetGLId() != 0)
+        m_TotalBytes.fetch_add(tex->GetMemBytes(), std::memory_order_relaxed);
+    else
+        EnqueuePendingUpload(tex);
     return tex;
+}
+
+void CVitaResourceManager::EnqueuePendingUpload(CVitaTexture* tex)
+{
+    if (!tex)
+        return;
+    std::lock_guard<std::mutex> lk(m_PendingMx);
+    m_PendingUploads.push_back(tex);
+}
+
+void CVitaResourceManager::EnqueueDeferredDelete(GLuint texId)
+{
+    if (!texId)
+        return;
+    std::lock_guard<std::mutex> lk(m_PendingMx);
+    m_DeferredDelTex.push_back(texId);
+}
+
+void CVitaResourceManager::FlushPendingUploads()
+{
+    if (!IsGLThread() || !IsInitialized())
+        return;
+
+    xr_vector<GLuint> toDel;
+    xr_vector<CVitaTexture*> toUp;
+    {
+        std::lock_guard<std::mutex> lk(m_PendingMx);
+        if (m_DeferredDelTex.empty() && m_PendingUploads.empty())
+            return;
+        toDel.swap(m_DeferredDelTex);
+        toUp.swap(m_PendingUploads);
+    }
+
+    if (!toDel.empty())
+        glDeleteTextures((GLsizei)toDel.size(), toDel.data());
+
+    for (CVitaTexture* tex : toUp)
+    {
+        if (tex && tex->UploadPending())
+            m_TotalBytes.fetch_add(tex->GetMemBytes(), std::memory_order_relaxed);
+    }
+}
+
+CVitaTexture* CVitaResourceManager::GetTerrainDetailTexture()
+{
+    if (m_TerrainDetailTried || !IsGLThread())
+        return m_TerrainDetailTex;
+    m_TerrainDetailTried = true;
+
+    static const char* const kCandidates[] = {
+        "detail\\detail_grnd_grass",
+        "detail\\detail_grnd_earth",
+        "detail\\detail_grnd_yantar",
+        "detail\\detail_grnd_asphalt",
+    };
+
+    xr_vector<u8> rgba;
+    u32 w = 0, h = 0;
+    const char* picked = nullptr;
+    for (const char* cand : kCandidates)
+    {
+        if (DecodeDDSLevelToRGBA(cand, 256u, rgba, w, h) && w >= 32 && h >= 32)
+        {
+            picked = cand;
+            break;
+        }
+    }
+
+    if (!picked)
+    {
+        // Procedural seamless soil/grass micro-grain fallback (128x128)
+        w = h = 128u;
+        rgba.resize(size_t(w) * size_t(h) * 4u);
+        u32 rng = 0x51A1C0DEu;
+        for (size_t i = 0, n = size_t(w) * size_t(h); i < n; ++i)
+        {
+            rng = rng * 1664525u + 1013904223u;
+            const u8 g = u8(190u + ((rng >> 24) & 63u));
+            rgba[i * 4 + 0] = g;
+            rgba[i * 4 + 1] = g;
+            rgba[i * 4 + 2] = g;
+            rgba[i * 4 + 3] = 255u;
+        }
+        picked = "procedural";
+    }
+    else
+    {
+        // High-pass normalize around ~0.90 luminance so standard GL_MODULATE adds crisp grass/pebble
+        // micro-detail on GL_TEXTURE1 without darkening the terrain!
+        double sum = 0.0;
+        const size_t n = size_t(w) * size_t(h);
+        for (size_t i = 0; i < n; ++i)
+            sum += (0.299 * rgba[i * 4 + 0] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]);
+        const float mean = (n > 0) ? float(sum / double(n)) : 128.f;
+        for (size_t i = 0; i < n; ++i)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                const float d = (float(rgba[i * 4 + c]) - mean) * (1.f / 128.f);
+                const float v = std::clamp(0.92f + d * 0.34f, 0.52f, 1.0f);
+                rgba[i * 4 + c] = u8(v * 255.f);
+            }
+            rgba[i * 4 + 3] = 255u;
+        }
+    }
+
+    auto* tex = xr_new<CVitaTexture>();
+    tex->CreateFromRGBA(rgba.data(), w, h, false); // GL_REPEAT for seamless world tiling!
+    m_TerrainDetailTex = tex;
+    m_TotalBytes.fetch_add(tex->GetMemBytes(), std::memory_order_relaxed);
+    fprintf(stderr, "[ogsr/vita] terrain detail tex '%s': %ux%u (%u KB)\n",
+            picked, w, h, (unsigned)(tex->GetMemBytes() >> 10));
+    fflush(stderr);
+    return m_TerrainDetailTex;
 }
 
 CVitaTexture* CVitaResourceManager::GetOrLoadLightmap(const char* lmap1, const char* lmap2)
@@ -781,6 +965,19 @@ void CVitaResourceManager::ClearLevelResources()
 void CVitaResourceManager::ClearAll()
 {
     ClearLevelResources();
+    {
+        std::lock_guard<std::mutex> lk(m_PendingMx);
+        m_PendingUploads.clear();
+        if (!m_DeferredDelTex.empty() && IsInitialized() && IsGLThread())
+            glDeleteTextures((GLsizei)m_DeferredDelTex.size(), m_DeferredDelTex.data());
+        m_DeferredDelTex.clear();
+    }
+    if (m_TerrainDetailTex)
+    {
+        xr_delete(m_TerrainDetailTex);
+        m_TerrainDetailTex = nullptr;
+    }
+    m_TerrainDetailTried = false;
     std::lock_guard<std::mutex> lk(m_Mx);
     for (auto& kv : m_Cache)
         xr_delete(kv.second);

@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 extern "C" unsigned int _newlib_heap_size_user;
@@ -91,11 +92,13 @@ int   g_vita_dyn_lights  = 1;      // Live directional sun + campfire / flashlig
 int   g_vita_aniso       = 2;      // 2x hardware anisotropic filtering (real SGX543MP4+ sweet spot)
 
 static bool s_VglInited = false;
+static std::thread::id s_GlThreadId{};
 
 bool EnsureInitialized()
 {
     if (s_VglInited)
         return true;
+    s_GlThreadId = std::this_thread::get_id();
 
     // Probe largest contiguous CDRAM block available BEFORE vitaGL allocates its display surfaces,
     // leaving 16 MB headroom for triple-buffered 960x544 color/depth/GXM ring buffers so
@@ -172,6 +175,11 @@ void Shutdown()
 bool IsInitialized()
 {
     return s_VglInited;
+}
+
+bool IsGLThread()
+{
+    return s_VglInited && (std::this_thread::get_id() == s_GlThreadId);
 }
 
 // ============================================================================
@@ -253,7 +261,7 @@ struct VitaSkinVert
 static std::mutex       s_DynGpuMx;
 static xr_vector<GLuint> s_DynDeferredDelBufs;
 static u32              s_DynGpuBytes = 0;
-constexpr u32           kMaxDynGpuBytes = 4u << 20; // 4 MB strict CDRAM cap for dynamic VBO/IBO cache
+constexpr u32           kMaxDynGpuBytes = 2u << 20; // 2 MB strict CDRAM cap (leaves plenty of VRAM for outdoor textures!)
 
 static void FlushDeferredDynBuffers()
 {
@@ -352,6 +360,7 @@ struct VitaShaderInfo
     bool          additive   = false;
     bool          water      = false;
     bool          noAlphaTest = false;
+    bool          isTerrain  = false;
 };
 
 // ============================================================================
@@ -380,6 +389,7 @@ public:
     bool                          alphaBlend = false;
     bool                          additive = false;
     bool                          water = false;
+    bool                          isTerrain = false;
     u32                           lastDrawFrame = 0;
 
     // Child visuals (MT_HIERRARHY / MT_SKELETON_*)
@@ -2014,6 +2024,7 @@ public:
             V->alphaBlend = si.alphaBlend;
             V->additive   = si.additive;
             V->water      = si.water;
+            V->isTerrain  = si.isTerrain;
         }
         if (IReader* texC = data->open_chunk(OGF_TEXTURE))
         {
@@ -2363,6 +2374,8 @@ public:
                         si.alphaBlend = true;
                     if (strstr(shLow, "lightplanes") || strstr(shLow, "glow") || strstr(shLow, "add"))
                         si.additive = true;
+                    if (strstr(shLow, "terrain") || strstr(shLow, "escape_terrain"))
+                        si.isTerrain = true;
 
                     // Split comma-separated texture slots: [0]=diffuse, [1]=lmap#N_1, [2]=lmap#N_2
                     const char* tlist = slash + 1;
@@ -2387,6 +2400,13 @@ public:
                             if (s1.rfind("lmap", 0) == 0) si.lmap1Name = std::move(s1);
                             if (s2.rfind("lmap", 0) == 0) si.lmap2Name = std::move(s2);
                         }
+                    }
+                    if (!si.isTerrain && si.diffuseName.size() >= 8)
+                    {
+                        std::string dl = si.diffuseName;
+                        for (char& ch : dl) ch = (char)tolower((unsigned char)ch);
+                        if (dl.rfind("terrain\\", 0) == 0 || dl.rfind("terrain/", 0) == 0)
+                            si.isTerrain = true;
                     }
                 }
             }
@@ -2512,8 +2532,8 @@ public:
 
         // State-sort static draw lists ONCE at load time to eliminate ~75% of GL VBO/IBO/lightmap/texture switches!
         auto sortStaticVis = [](const CVitaVisual* a, const CVitaVisual* b) {
-            const int ka = (a->hasTreeXform ? 2 : 0) + ((a->alphaBlend || a->additive || a->water) ? 1 : 0);
-            const int kb = (b->hasTreeXform ? 2 : 0) + ((b->alphaBlend || b->additive || b->water) ? 1 : 0);
+            const int ka = (a->hasTreeXform ? 4 : 0) + ((a->alphaBlend || a->additive || a->water) ? 2 : 0) + (a->isTerrain ? 1 : 0);
+            const int kb = (b->hasTreeXform ? 4 : 0) + ((b->alphaBlend || b->additive || b->water) ? 2 : 0) + (b->isTerrain ? 1 : 0);
             if (ka != kb) return ka < kb;
             if (a->lightmap != b->lightmap) return a->lightmap < b->lightmap;
             if (a->levelVbIdx != b->levelVbIdx) return a->levelVbIdx < b->levelVbIdx;
@@ -3174,6 +3194,7 @@ public:
     {
         if (!EnsureInitialized())
             return;
+        GetResourceManager().FlushPendingUploads();
         FlushDeferredDynBuffers();
 
         const u32 w = Device.dwWidth ? Device.dwWidth : 960;
@@ -3248,17 +3269,20 @@ public:
         glFogf(GL_FOG_END, g_vita_fog_end);
         glFogfv(GL_FOG_COLOR, fogColor);
 
-        // 1. Static Level Geometry Pass (Sector/Portal + Hardware GL_TEXTURE1 Lightmaps!)
+        // 1. Static Level Geometry Pass (Sector/Portal + Hardware GL_TEXTURE1 Lightmaps & Terrain Micro-Detail!)
         const Fvector& camPos = Device.vCameraPosition;
+        CVitaTexture* terrainDetailTex = GetResourceManager().GetTerrainDetailTexture();
+        const GLuint terrainDetailId = terrainDetailTex ? terrainDetailTex->GetGLId() : 0u;
         int boundVb = -1;
         u32 boundVBase = u32(-1);
         int boundIb = -1;
         GLuint boundTex = 0;
         GLuint boundLmap = 0;
         bool lmapUnitEnabled = false;
+        bool lmapIsDetail = false;
 
-        auto setLmapState = [&](GLuint lmapId) {
-            if (lmapId != 0)
+        auto setLmapState = [&](GLuint tex1Id, bool detailTiled) {
+            if (tex1Id != 0)
             {
                 if (!lmapUnitEnabled)
                 {
@@ -3270,11 +3294,22 @@ public:
                     lmapUnitEnabled = true;
                     boundVBase = u32(-1); // force texcoord1 pointer refresh
                 }
-                if (boundLmap != lmapId)
+                if (lmapIsDetail != detailTiled)
                 {
                     glActiveTexture(GL_TEXTURE1);
-                    glBindTexture(GL_TEXTURE_2D, lmapId);
-                    boundLmap = lmapId;
+                    glMatrixMode(GL_TEXTURE);
+                    glLoadIdentity();
+                    if (detailTiled)
+                        glScalef(160.f, 160.f, 1.f);
+                    glMatrixMode(GL_MODELVIEW);
+                    lmapIsDetail = detailTiled;
+                    boundVBase = u32(-1); // switch texcoord1 between UV0 (detail) and UV1 (lightmap)
+                }
+                if (boundLmap != tex1Id)
+                {
+                    glActiveTexture(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, tex1Id);
+                    boundLmap = tex1Id;
                 }
                 glActiveTexture(GL_TEXTURE0);
                 glClientActiveTexture(GL_TEXTURE0);
@@ -3282,6 +3317,13 @@ public:
             else if (lmapUnitEnabled)
             {
                 glActiveTexture(GL_TEXTURE1);
+                if (lmapIsDetail)
+                {
+                    glMatrixMode(GL_TEXTURE);
+                    glLoadIdentity();
+                    glMatrixMode(GL_MODELVIEW);
+                    lmapIsDetail = false;
+                }
                 glDisable(GL_TEXTURE_2D);
                 glClientActiveTexture(GL_TEXTURE1);
                 glDisableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -3329,7 +3371,8 @@ public:
                 const GLuint lmapId = (g_vita_lightmaps && m_LevelVBs[V->levelVbIdx].hasLmapUV && V->lightmap && V->lightmap->GetGLId())
                                           ? V->lightmap->GetGLId()
                                           : 0u;
-                setLmapState(lmapId);
+                const bool useTerrainDetail = (lmapId == 0u) && V->isTerrain && (terrainDetailId != 0u);
+                setLmapState(useTerrainDetail ? terrainDetailId : lmapId, useTerrainDetail);
 
                 if (boundVb != V->levelVbIdx || boundVBase != V->vBase)
                 {
@@ -3347,7 +3390,8 @@ public:
                         if (lmapUnitEnabled)
                         {
                             glClientActiveTexture(GL_TEXTURE1);
-                            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaLevelVert), (const void*)(baseOff + offsetof(VitaLevelVert, lu)));
+                            const size_t uv1Off = lmapIsDetail ? offsetof(VitaLevelVert, u) : offsetof(VitaLevelVert, lu);
+                            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaLevelVert), (const void*)(baseOff + uv1Off));
                             glClientActiveTexture(GL_TEXTURE0);
                         }
                         glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaLevelVert), (const void*)(baseOff + offsetof(VitaLevelVert, abgr)));
@@ -3358,6 +3402,12 @@ public:
                         glVertexPointer(3, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, x)));
                         glClientActiveTexture(GL_TEXTURE0);
                         glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, u)));
+                        if (lmapUnitEnabled)
+                        {
+                            glClientActiveTexture(GL_TEXTURE1);
+                            glTexCoordPointer(2, GL_FLOAT, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, u)));
+                            glClientActiveTexture(GL_TEXTURE0);
+                        }
                         glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VitaVert), (const void*)(baseOff + offsetof(VitaVert, abgr)));
                     }
                     boundVBase = V->vBase;
@@ -3410,8 +3460,8 @@ public:
             drawStaticList(m_StaticDrawList);
         }
 
-        // Cleanly disable GL_TEXTURE1 lightmap unit before Trees, Dynamic Models & UI!
-        setLmapState(0u);
+        // Cleanly disable GL_TEXTURE1 lightmap/detail unit before Trees, Dynamic Models & UI!
+        setLmapState(0u, false);
 
         // 1b. Level Trees & Foliage Pass (per-instance OGF_TREEDEF2 world transforms!)
         if (!m_TreeQueue.empty())
@@ -3663,6 +3713,8 @@ public:
     {
         if (!EnsureInitialized())
             return;
+        GetResourceManager().FlushPendingUploads();
+        FlushDeferredDynBuffers();
         m_InFrame = true;
         const CEnvDescriptorMixer* env = (g_pGameLevel && g_pGamePersistent) ? g_pGamePersistent->Environment().CurrentEnv : nullptr;
         if (env)

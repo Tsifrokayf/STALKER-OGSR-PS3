@@ -183,6 +183,8 @@ void CVitaUIRender::SetShader(IUIShader& shader)
     auto& s = static_cast<CVitaUIShader&>(shader);
     if (CVitaTexture* t = s.GetTexture())
     {
+        if (!t->GetGLId() && IsGLThread())
+            t->UploadPending();
         m_ActiveTex = t->GetGLId();
         m_ActiveTexW = t->get_Width();
         m_ActiveTexH = t->get_Height();

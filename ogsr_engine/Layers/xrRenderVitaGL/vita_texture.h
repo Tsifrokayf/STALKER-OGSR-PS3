@@ -26,28 +26,32 @@ public:
 
     void Load(const char* Name) override;
     void Unload() override;
+    bool UploadPending();
 
     u32 get_Width() override { return m_OrigWidth ? m_OrigWidth : 1; }
     u32 get_Height() override { return m_OrigHeight ? m_OrigHeight : 1; }
 
-    GLuint GetGLId() const { return m_TexId; }
+    GLuint GetGLId() const { return m_TexId.load(std::memory_order_acquire); }
     bool   HasAlpha() const { return m_HasAlpha; }
-    size_t GetMemBytes() const { return m_MemBytes; }
+    size_t GetMemBytes() const { return m_MemBytes.load(std::memory_order_relaxed); }
 
     void CreateFromRGBA(const void* rgba, u32 w, u32 h, bool clamp = true);
 
 private:
     bool LoadDDS(IReader* R, bool allowPotatoDownscale);
 
-    std::string m_Name;
-    std::string m_LoadedName;
-    GLuint      m_TexId      = 0;
-    u32         m_OrigWidth  = 0;
-    u32         m_OrigHeight = 0;
-    u32         m_GpuWidth   = 0;
-    u32         m_GpuHeight  = 0;
-    size_t      m_MemBytes   = 0;
-    bool        m_HasAlpha   = false;
+    std::string         m_Name;
+    std::string         m_LoadedName;
+    std::string         m_PendingFile;
+    std::atomic<GLuint> m_TexId{0};
+    u32                 m_OrigWidth  = 0;
+    u32                 m_OrigHeight = 0;
+    u32                 m_GpuWidth   = 0;
+    u32                 m_GpuHeight  = 0;
+    std::atomic<size_t> m_MemBytes{0};
+    bool                m_HasAlpha         = false;
+    bool                m_PendingDownscale = true;
+    std::atomic<bool>   m_PendingUpload{false};
 };
 
 struct CVitaSkyCube
@@ -70,6 +74,10 @@ public:
     CVitaTexture* GetOrLoad(const char* name, bool isUI = false);
     CVitaTexture* GetOrLoadLightmap(const char* lmap1, const char* lmap2);
     CVitaSkyCube* GetOrLoadSkyCube(const char* skyName);
+    CVitaTexture* GetTerrainDetailTexture();
+    void          EnqueuePendingUpload(CVitaTexture* tex);
+    void          EnqueueDeferredDelete(GLuint texId);
+    void          FlushPendingUploads();
     void          ClearLevelResources();
     void          ClearAll();
     void          GetMemoryUsage(u32& totalBytes, u32& count) const;
@@ -83,8 +91,13 @@ private:
     std::unordered_map<std::string, CVitaTexture*> m_Cache;
     std::unordered_map<std::string, CVitaTexture*> m_LmapCache;
     std::unordered_map<std::string, CVitaSkyCube*> m_SkyCache;
+    std::mutex                                     m_PendingMx;
+    xr_vector<CVitaTexture*>                       m_PendingUploads;
+    xr_vector<GLuint>                              m_DeferredDelTex;
     std::atomic<size_t>                            m_TotalBytes{0};
     GLuint                                         m_WhiteTex = 0;
+    CVitaTexture*                                  m_TerrainDetailTex = nullptr;
+    bool                                           m_TerrainDetailTried = false;
 };
 
 CVitaResourceManager& GetResourceManager();

@@ -138,6 +138,8 @@ elseif(OGSR_PS3)
         -Wl,--wrap=pthread_cond_timedwait
         -Wl,--wrap=pthread_cond_signal
         -Wl,--wrap=pthread_cond_broadcast
+        -Wl,--wrap=malloc
+        -Wl,--wrap=calloc
         -Wl,--wrap=free
         -Wl,--wrap=realloc
         -Wl,--wrap=abort

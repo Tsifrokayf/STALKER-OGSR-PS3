@@ -128,10 +128,10 @@ extern "C" void* xr_ps3_vram_realloc(void* p, size_t new_sz);
 
 static inline void* ps3_unified_alloc(size_t n)
 {
-    // Route >= 4 KB allocations directly to RSX GDDR3 VRAM (while VRAM has >= 8 MB
+    // Route >= 2 KB allocations directly to RSX GDDR3 VRAM (while VRAM has >= 8 MB
     // reserve and spill is not paused for level.geom/DDS reads) so animation tracks,
-    // CDB tiles, Lua tables & large buffers leave ~30+ MB free XDR RAM.
-    if (n >= (4u << 10))
+    // CDB tiles, Lua tables & large buffers leave ~35-45 MB free XDR RAM.
+    if (n >= (2u << 10))
     {
         if (void* vp = xr_ps3_vram_alloc(n))
             return vp;

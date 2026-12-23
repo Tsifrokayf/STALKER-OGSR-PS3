@@ -359,7 +359,45 @@ CPackReader::~CPackReader()
 CVirtualFileReader::CVirtualFileReader(const char* cFileName)
 {
     Pos = 0;
+#ifdef __PS3__
+    hSrcFile = CreateFile(cFileName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    R_ASSERT3(hSrcFile != INVALID_HANDLE_VALUE, cFileName, Debug.error2string(GetLastError()));
+    hSrcMap = INVALID_HANDLE_VALUE;
 
+    LARGE_INTEGER sz{};
+    GetFileSizeEx(hSrcFile, &sz);
+    Size = (int)sz.QuadPart;
+    if (Size == 0)
+    {
+        Msg("~~[%s] Found empty file: [%s]", __FUNCTION__, cFileName);
+        data = nullptr;
+        CloseHandle(hSrcFile);
+        hSrcFile = INVALID_HANDLE_VALUE;
+        return;
+    }
+
+    data = (char*)xr_alloc<u8>(Size);
+    R_ASSERT3(data != nullptr, cFileName, "Not enough space (PS3 XDR+VRAM)");
+
+    // CellOS LV2 sys_fs_read rejects 0xC0000000 RSX VRAM addresses: read via 16 KB stack bounce buffer
+    const int fd = (int)(intptr_t)hSrcFile;
+    u8 stage[16384];
+    size_t done = 0;
+    while (done < (size_t)Size)
+    {
+        const size_t want = ((size_t)Size - done) < sizeof(stage) ? ((size_t)Size - done) : sizeof(stage);
+        const ssize_t r = ::read(fd, stage, want);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        memcpy(data + done, stage, (size_t)r);
+        done += (size_t)r;
+    }
+    CloseHandle(hSrcFile);
+    hSrcFile = INVALID_HANDLE_VALUE;
+    return;
+#else
     // Open the file
     hSrcFile = CreateFile(cFileName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
     R_ASSERT3(hSrcFile != INVALID_HANDLE_VALUE, cFileName, Debug.error2string(GetLastError()));
@@ -376,11 +414,17 @@ CVirtualFileReader::CVirtualFileReader(const char* cFileName)
 
     data = (char*)MapViewOfFile(hSrcMap, FILE_MAP_READ, 0, 0, 0);
     R_ASSERT3(!Size || data, cFileName, Debug.error2string(GetLastError()));
+#endif
 }
 
 CVirtualFileReader::~CVirtualFileReader()
 {
+#ifdef __PS3__
+    if (data)
+        xr_free(data);
+#else
     UnmapViewOfFile((void*)data);
     CloseHandle(hSrcMap);
     CloseHandle(hSrcFile);
+#endif
 }

@@ -17,6 +17,7 @@
  *   Start             -> Pause / Esc (Hold = Quicksave)
  *   Select            -> Inventory / Hold = PDA
  */
+#include <stdio.h>
 #include <string.h>
 #include <io/pad.h>
 #include <io/mouse.h>
@@ -80,6 +81,13 @@ void xr_ps3_mouse_poll(xr_ps3_mouse_state* out)
             continue;
 
         out->connected = 1;
+        static int s_mouseLogConn = 0;
+        if (!s_mouseLogConn)
+        {
+            s_mouseLogConn = 1;
+            fprintf(stderr, "[ogsr/ps3] USB mouse connected on port %u (connected=%u)\n", (unsigned)port, (unsigned)minfo.connected);
+            fflush(stderr);
+        }
 
         mouseDataList dlist;
         memset(&dlist, 0, sizeof(dlist));

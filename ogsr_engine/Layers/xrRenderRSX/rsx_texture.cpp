@@ -472,7 +472,8 @@ bool CRsxTexture::LoadDDS(IReader* R, bool allowDownscale)
     const std::string normName = NormalizeTexName(m_Name.c_str());
     const bool isTerrain = (normName.rfind("terrain\\", 0) == 0);
     const bool isUI = !allowDownscale;
-    const bool isHeroTex = (normName.rfind("wpn\\", 0) == 0 || normName.rfind("sky\\", 0) == 0 || normName.rfind("act\\", 0) == 0);
+    const bool isWeaponTex = (normName.rfind("wpn\\", 0) == 0);
+    const bool isActorOrSky = (normName.rfind("sky\\", 0) == 0 || normName.rfind("act\\", 0) == 0);
     u32 maxDim = allowDownscale ? u32(std::clamp(g_ps3_tex_max_dim, 128, 1024)) : 1024u;
     if (isTerrain)
     {
@@ -482,14 +483,20 @@ bool CRsxTexture::LoadDDS(IReader* R, bool allowDownscale)
     {
         const size_t usedTex = GetResourceManager().GetTotalBytesApprox();
         const u32 freeVram = GetDevice().GetFreeVramBytes();
-        // Keep terrain at crisp 2048px and weapons/sky/NPCs at 512px (256px past 20 MB);
-        // keep world prop textures compact (128px past 10 MB) so PS3's 234 MB GDDR3 retains
-        // ~40+ MB combined RAM+VRAM headroom for ALife respawns & RmlUi Inventory/PDA.
-        maxDim = isHeroTex ? std::min(maxDim, 512u) : std::min(maxDim, 256u);
-        if (!isHeroTex && (usedTex >= (10u << 20) || freeVram < (56u << 20)))
-            maxDim = std::min(maxDim, 128u);
-        else if (usedTex >= (20u << 20) || freeVram < (32u << 20))
+        // Keep terrain at crisp 2048px and first-person weapons at 512px; keep NPCs/sky at 256px
+        // and world props compact (128px past 4 MB) so PS3 retains ~45+ MB combined RAM+VRAM headroom
+        // for ALife Zone-wide respawns, movement animations, and RmlUi Inventory/PDA.
+        if (isWeaponTex)
+            maxDim = std::min(maxDim, 512u);
+        else if (isActorOrSky)
             maxDim = std::min(maxDim, 256u);
+        else
+            maxDim = std::min(maxDim, 256u);
+
+        if (!isWeaponTex && !isActorOrSky && (usedTex >= (4u << 20) || freeVram < (64u << 20)))
+            maxDim = std::min(maxDim, 128u);
+        else if (isActorOrSky && (usedTex >= (18u << 20) || freeVram < (28u << 20)))
+            maxDim = std::min(maxDim, 128u);
     }
 
     u32 w = hdr.width;
@@ -513,8 +520,8 @@ bool CRsxTexture::LoadDDS(IReader* R, bool allowDownscale)
     if (gcmDxtFmt != 0)
     {
         const u32 remMips = (mipCount > skipMips) ? (mipCount - skipMips) : 1u;
-        // UI textures don't need mipmaps (sharp 1:1 pixels)
-        const u32 wantMips = isUI ? 1u : remMips;
+        // Skip mipmaps on UI textures (1:1 sharp) and small <=128px props (~33% extra VRAM saved)
+        const u32 wantMips = (isUI || (!isTerrain && w <= 128u && h <= 128u)) ? 1u : remMips;
         if (!UploadDXTToRSX(m_Tex, static_cast<const u8*>(R->pointer()), size_t(R->elapsed()),
                             w, h, gcmDxtFmt, blockBytes, wantMips, isUI))
             return false;

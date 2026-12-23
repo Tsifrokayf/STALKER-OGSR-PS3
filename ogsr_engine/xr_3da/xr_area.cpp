@@ -199,9 +199,12 @@ static void __stdcall build_callback(Fvector* V, const size_t Vcnt, CDB::TRI* T,
 // Default ON since 16-07: verified on Pripyat (61M tris) — load 0.5s vs 2.4s,
 // resident 1.3GB vs 3.7GB, zero rebuilds/mismatches; first visit bakes the cache.
 int psCDB_Tiles = 1;
-#if defined(__vita__) || defined(__PS3__)
-int psCDB_TileBudget = 6;   // PS Vita / PS3: 6 MB resident CDB tile budget (LRU-evicts distant tiles)
-int psCDB_TileRadius = 64;  // PS Vita / PS3: tight 64m streaming bubble to keep RAM flat
+#if defined(__PS3__)
+int psCDB_TileBudget = 4;   // PS3: 4 MB resident CDB tile budget (LRU-evicts distant tiles)
+int psCDB_TileRadius = 64;  // PS3: tight 64m streaming bubble to keep RAM flat
+#elif defined(__vita__)
+int psCDB_TileBudget = 6;   // PS Vita: 6 MB resident CDB tile budget (LRU-evicts distant tiles)
+int psCDB_TileRadius = 64;  // PS Vita: tight 64m streaming bubble to keep RAM flat
 #else
 int psCDB_TileBudget = 512; // MB of resident tile trees before LRU eviction
 int psCDB_TileRadius = 300; // m: prefetch/pin bubble around the camera

@@ -646,7 +646,7 @@ static void *l_alloc (void *ud, void *ptr, size_t osize, size_t nsize) {
     return NULL;
   }
   if (!ptr) {
-    if (nsize >= (4u << 10)) {
+    if (nsize >= (2u << 10)) {
       void *vp = xr_ps3_vram_alloc(nsize);
       if (vp)
         return vp;
@@ -659,7 +659,7 @@ static void *l_alloc (void *ud, void *ptr, size_t osize, size_t nsize) {
   if (xr_ps3_is_vram_ptr(ptr)) {
     return xr_ps3_vram_realloc(ptr, nsize);
   }
-  if (nsize >= (4u << 10)) {
+  if (nsize >= (2u << 10)) {
     void *vp = xr_ps3_vram_alloc(nsize);
     if (vp) {
       if (osize > 0)

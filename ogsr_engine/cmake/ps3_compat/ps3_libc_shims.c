@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -693,13 +694,40 @@ int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mtx, co
     return rc;
 }
 
-/* Route any raw C free()/realloc() on a GDDR3 spillover pointer safely to the RSX heap
- * so third-party C/C++ libraries (RmlUi, Lua, FreeType, libstdc++) can never crash _free_r. */
+/* Unified malloc/calloc/realloc/free wrappers for PS3:
+ * - On XDR OOM, malloc/calloc/realloc spill cleanly into RSX GDDR3 VRAM down to 1 MB reserve
+ *   so libc, RmlUi, FreeType, libvorbis & loose-file readers never fail with ENOMEM.
+ * - Any raw C free()/realloc() on a GDDR3 spillover pointer routes safely to the RSX heap. */
 extern int   xr_ps3_is_vram_ptr(const void* p);
+extern void* xr_ps3_vram_alloc_emergency(size_t sz);
 extern void  xr_ps3_vram_free(void* p);
 extern void* xr_ps3_vram_realloc(void* p, size_t new_sz);
+extern void* __real_malloc(size_t sz);
+extern void* __real_calloc(size_t nmemb, size_t sz);
 extern void  __real_free(void* p);
 extern void* __real_realloc(void* p, size_t sz);
+
+void* __wrap_malloc(size_t sz)
+{
+    void* p = __real_malloc(sz);
+    if (p || sz == 0)
+        return p;
+    return xr_ps3_vram_alloc_emergency(sz);
+}
+
+void* __wrap_calloc(size_t nmemb, size_t sz)
+{
+    void* p = __real_calloc(nmemb, sz);
+    if (p)
+        return p;
+    const size_t total = nmemb * sz;
+    if (total == 0)
+        return NULL;
+    p = xr_ps3_vram_alloc_emergency(total);
+    if (p)
+        memset(p, 0, total);
+    return p;
+}
 
 void __wrap_free(void* p)
 {
@@ -713,9 +741,27 @@ void __wrap_free(void* p)
 
 void* __wrap_realloc(void* p, size_t sz)
 {
-    if (p && xr_ps3_is_vram_ptr(p))
+    if (!p)
+        return __wrap_malloc(sz);
+    if (sz == 0)
+    {
+        __wrap_free(p);
+        return NULL;
+    }
+    if (xr_ps3_is_vram_ptr(p))
         return xr_ps3_vram_realloc(p, sz);
-    return __real_realloc(p, sz);
+    void* np = __real_realloc(p, sz);
+    if (np)
+        return np;
+    const size_t oldSz = malloc_usable_size(p);
+    np = xr_ps3_vram_alloc_emergency(sz);
+    if (np)
+    {
+        if (oldSz > 0)
+            memcpy(np, p, oldSz < sz ? oldSz : sz);
+        __real_free(p);
+    }
+    return np;
 }
 
 /* Log caller PC if abort() is ever triggered so crash diagnostics are never silent */

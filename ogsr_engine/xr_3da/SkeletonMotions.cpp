@@ -172,6 +172,7 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 
     u32 dwCNT = 0;
     MS->r_chunk_safe(0, &dwCNT, sizeof(dwCNT));
+    dwCNT = xr_le32(dwCNT);
     ASSERT_FMT_DBG(dwCNT < 0x3FFF, "!![%s][%s] dwCNT is [%u]", __FUNCTION__, N, dwCNT); // MotionID 2 bit - slot, 14 bit - motion index
 
     m_motions.reserve(bones->size());
@@ -207,15 +208,35 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 
             if (M.test_flag(flRKeyAbsent))
             {
+#if XR_BIG_ENDIAN
+                CKeyQR r;
+                memcpy(&r, MS->pointer(), sizeof(CKeyQR));
+                r.x = xr_les16(r.x); r.y = xr_les16(r.y); r.z = xr_les16(r.z); r.w = xr_les16(r.w);
+                M._keysR.create(1, &r);
+#else
                 CKeyQR* r = (CKeyQR*)MS->pointer();
                 //u32 crc_q = crc32(r, sizeof(CKeyQR));
                 M._keysR.create(1, r);
+#endif
                 MS->advance(1 * sizeof(CKeyQR));
             }
             else
             {
                 /*u32 crc_q = */MS->r_u32();
+#if XR_BIG_ENDIAN
+                xr_vector<CKeyQR> tmpR(dwLen);
+                const CKeyQR* srcR = (const CKeyQR*)MS->pointer();
+                for (u32 k = 0; k < dwLen; ++k)
+                {
+                    tmpR[k].x = xr_les16(srcR[k].x);
+                    tmpR[k].y = xr_les16(srcR[k].y);
+                    tmpR[k].z = xr_les16(srcR[k].z);
+                    tmpR[k].w = xr_les16(srcR[k].w);
+                }
+                M._keysR.create(dwLen, tmpR.data());
+#else
                 M._keysR.create(dwLen, (CKeyQR*)MS->pointer());
+#endif
                 MS->advance(dwLen * sizeof(CKeyQR));
             }
             if (M.test_flag(flTKeyPresent))
@@ -223,7 +244,19 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
                 /*u32 crc_t = */MS->r_u32();
                 if (M.test_flag(flTKey16IsBit))
                 {
+#if XR_BIG_ENDIAN
+                    xr_vector<CKeyQT16> tmpT(dwLen);
+                    const CKeyQT16* srcT = (const CKeyQT16*)MS->pointer();
+                    for (u32 k = 0; k < dwLen; ++k)
+                    {
+                        tmpT[k].x1 = xr_les16(srcT[k].x1);
+                        tmpT[k].y1 = xr_les16(srcT[k].y1);
+                        tmpT[k].z1 = xr_les16(srcT[k].z1);
+                    }
+                    M._keysT16.create(dwLen, tmpT.data());
+#else
                     M._keysT16.create(dwLen, (CKeyQT16*)MS->pointer());
+#endif
                     MS->advance(dwLen * sizeof(CKeyQT16));
                 }
                 else

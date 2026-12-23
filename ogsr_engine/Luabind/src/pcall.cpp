@@ -128,7 +128,7 @@ namespace luabind { namespace detail
 				RtlCaptureStackBackTrace(1, 3, prof_ra, nullptr);
 			lua_pushvalue(L, -(nargs + 1));   // копия вызываемой функции
 			lua_Debug ar;
-			if (lua_getinfo(L, ">nS", &ar))   // ">" ПОТРЕБЛЯЕТ копию со стека
+			if (lua_isfunction(L, -1) && lua_getinfo(L, ">nS", &ar))   // ">" ПОТРЕБЛЯЕТ копию со стека
 				_snprintf(prof_key, sizeof(prof_key) - 1, "%s:%d %s",
 				          ar.short_src[0] ? ar.short_src : "?", ar.linedefined,
 				          ar.name ? ar.name : "");
@@ -201,7 +201,7 @@ namespace luabind { namespace detail
 				char key[96] = "?";
 				lua_pushvalue(L, cap_idx);
 				lua_Debug ar;
-				if (lua_getinfo(L, ">nS", &ar))   // ">" потребляет копию
+				if (lua_isfunction(L, -1) && lua_getinfo(L, ">nS", &ar))   // ">" потребляет копию
 				{
 					// short_src обрезан с НАЧАЛА пути ("...r gunslinger addon\..."):
 					// нужно только имя файла.

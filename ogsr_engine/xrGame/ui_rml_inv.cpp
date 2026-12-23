@@ -2183,7 +2183,7 @@ void talk_rebuild()
         log->SetInnerRML(rml.c_str());
     }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     s_talk_cur = s_talk_q.empty() ? -1 : 0; // the pad always points at one
 #else
     s_talk_cur = -1; // until an arrow key is pressed
@@ -3562,7 +3562,7 @@ Pad pad_of(int dik)
     case DIK_RETURN:
     case DIK_NUMPADENTER: return Pad::A;
     case DIK_BACK: return Pad::B;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     // xr_input_sdl.cpp kPadKeys: the D-pad is F1..F4 (the quick slots) in the game.
     case DIK_F1: return Pad::Up;
     case DIK_F2: return Pad::Right;
@@ -3572,8 +3572,14 @@ Pad pad_of(int dik)
     case DIK_S: return Pad::Down;
     case DIK_A: return Pad::Left;
     case DIK_D: return Pad::Right;
+#ifdef __PS3__
+    case DIK_SPACE: // Cross (X) = Confirm on PS3
+    case DIK_F: return Pad::A;
+    case DIK_L: return Pad::B; // Circle (O) = Back on PS3
+#else
     case DIK_F: return Pad::A;
     case DIK_SPACE: return Pad::B;
+#endif
     // the pad's X sends Y (wpn_next) and its Y sends R (reload) -- xr_input_sdl.cpp kPadKeys
     case DIK_Y: return Pad::X;
     case DIK_R: return Pad::Y;
@@ -4143,7 +4149,7 @@ bool talk_pad(Pad p)
         s_talk_pending_q = s_talk_q[size_t(s_talk_cur)].value;
         s_talk_pending_q_set = true;
         return true;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     case Pad::B:
         if (tk_may_break())
             UIRml::InvClose(); // ends the talk
@@ -4236,7 +4242,7 @@ static bool dialog_key(int dik)
         c.id = std::to_string(dik).c_str();
         if (!c.func.empty())
             s_lua_calls.push_back(std::move(c));
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__PS3__)
         // <body data-own-keys="14 211">: these DIK codes are the window's alone (the code lock's Backspace erases a
         // digit instead of being the pad's B). The PC only: on the console they may be what the pad sends.
         const Rml::String own = " " + s_doc->GetAttribute<Rml::String>("data-own-keys", "") + " ";
@@ -4636,7 +4642,7 @@ bool UIRml::DialogOpenNative(LPCSTR leaf, std::function<void(LPCSTR)> on_act, st
 // the mouse stays where the hand left it (the arrows still walk the .nav elements, the first press finds the first).
 void UIRml::DialogFocus()
 {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     if (s_screen != Screen::Dialog || !s_doc)
         return;
     s_doc->UpdateDocument();

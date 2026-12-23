@@ -160,8 +160,8 @@ void ensure_video(const char* name, const char* rect_spec)
         if (c == '/')
             c = '\\';
 
-#ifdef __vita__
-    // PS Vita does not decode Theora .ogm menu clips; fall back cleanly to static S.T.A.L.K.E.R. artwork
+#if defined(__vita__) || defined(__PS3__)
+    // PS Vita / PS3 do not decode Theora .ogm menu clips; fall back cleanly to static S.T.A.L.K.E.R. artwork
     {
         string_path checkFn{};
         if (!FS.exist(checkFn, "$game_textures$", file.c_str(), ".dds"))
@@ -1722,18 +1722,18 @@ Nav nav_of(int dik)
     case DIK_RIGHT: return Nav::Right;
     case DIK_RETURN:
     case DIK_NUMPADENTER: return Nav::Ok;
-#ifdef __SWITCH__
-    case DIK_ESCAPE: return Nav::PadStart; // the + button; B is "back" on the pad
+#if defined(__SWITCH__) || defined(__PS3__)
+    case DIK_ESCAPE: return Nav::PadStart; // the + / Start button; B / Circle is "back" on the pad
 #else
     case DIK_ESCAPE: return Nav::Back;
 #endif
     case DIK_PRIOR: return Nav::TabPrev;
     case DIK_NEXT: return Nav::TabNext;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     // ⚠⚠THE PAD ARRIVES AS KEYS: xr_input_sdl.cpp (kPadKeys) turns the D-pad
     // into 1/2/3/4, A into F, B into Space, L/R into Ctrl/Shift and the left
     // stick into WASD, because the game itself only knows a keyboard. Read
-    // back here, for the menu only and only on the Switch -- on a PC those are
+    // back here, for the menu only and only on the Switch/PS3 -- on a PC those are
     // keys somebody may be typing.
     // (13-10: the D-pad has been F1..F4 -- the quick slots -- since 06-10, and the menu still read 1..4)
     case DIK_F1:
@@ -1748,8 +1748,14 @@ Nav nav_of(int dik)
     case DIK_F2:
     case DIK_2:
     case DIK_D: return Nav::Right;
+#ifdef __PS3__
+    case DIK_SPACE: // Cross (X) = Confirm on PlayStation 3
+    case DIK_F: return Nav::Ok;
+    case DIK_L: return Nav::Back; // Circle (O) = Back on PlayStation 3
+#else
     case DIK_F: return Nav::Ok;
     case DIK_SPACE: return Nav::Back;
+#endif
     case DIK_LCONTROL: return Nav::TabPrev;
     case DIK_LSHIFT: return Nav::TabNext;
     // the pad's Y sends R and its X sends Y (xr_input_sdl.cpp kPadKeys, 06-10); I is Minus now, not Y
@@ -2807,7 +2813,7 @@ void show_screen(Screen s)
         break;
     case Screen::Save:
         fill_saves();
-#if defined(__ANDROID__) || defined(__vita__)
+#if defined(__ANDROID__) || defined(__vita__) || defined(__PS3__)
         if (Rml::Element* box = by_id("save-name"))
             if (auto* input = rmlui_dynamic_cast<Rml::ElementFormControlInput*>(box))
             {
@@ -2914,7 +2920,7 @@ bool build_menu()
         if (r->IsClassSet("opt"))
             r->AddEventListener(Rml::EventId::Mouseover, new RowHover(), false);
 
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
     // ⭐Console wording and pad glyphs, both from the markup. `data-nx-text`
     // replaces a caption on the Switch only ("Выйти в Windows" means nothing
     // there); `data-pad` puts the pad button that presses a dialog button in
@@ -2933,7 +2939,7 @@ bool build_menu()
     }
 #endif
 
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     // Patch subtitle text nodes if user copied gamedata/ui_rml from Android port
     {
         std::function<void(Rml::Element*)> patchVitaLabel = [&](Rml::Element* el) {
@@ -2947,7 +2953,11 @@ bool build_menu()
                     const size_t pos = s.find(needle);
                     if (pos != Rml::String::npos)
                     {
+#ifdef __PS3__
+                        s.replace(pos, strlen(needle), "PS3 PORT");
+#else
                         s.replace(pos, strlen(needle), "PS VITA PORT");
+#endif
                         changed = true;
                     }
                 }
@@ -3118,7 +3128,7 @@ void UIRml::MenuRender()
     Context()->Render();
     if (UIRender)
         UIRender->SetScissor(nullptr); // leave the legacy UI the state it expects
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__PS3__)
     DrawCursor(); // after the scissor is off: the pointer belongs to the screen
 #endif
 }
@@ -3132,8 +3142,8 @@ bool UIRml::MenuOnMouseDelta(int dx, int dy)
     // would still be steered by whoever is at the machine. See ui_rml.h.
     if (InputMuted())
         return true;
-#ifdef __SWITCH__
-    // ⭐No pointer in the menu on the Switch: every screen is walked with the pad
+#if defined(__SWITCH__) || defined(__PS3__)
+    // ⭐No pointer in the menu on the Switch/PS3: every screen is walked with the pad
     // (nav_of), and the right stick -- which arrives here as mouse motion --
     // would otherwise steer an invisible cursor that hovers, and so SELECTS,
     // whatever it drifts over.
@@ -3164,7 +3174,7 @@ bool UIRml::MenuOnKey(int dik, bool down)
     if (InputMuted())
         return true;
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     // ZR is the left mouse button on the pad; with no pointer it would click
     // whatever an unseen cursor sits on.
     if (dik == MOUSE_1 || dik == MOUSE_2 || dik == MOUSE_3)
@@ -3195,7 +3205,7 @@ bool UIRml::MenuOnKey(int dik, bool down)
 
     Nav nav = nav_of(dik);
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     // A pad button presses the visible dialog button that names it (data-pad):
     // A = load / save, B = cancel, Y = delete / advanced, + = apply, ...
     if (const char* pad = pad_name(nav))

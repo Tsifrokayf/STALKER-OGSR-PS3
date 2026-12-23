@@ -28,8 +28,52 @@ namespace Opcode
 class AABBNoLeafNode;
 };
 
+#ifdef __PS3__
+#include <sched.h>
+#endif
+
 namespace CDB
 {
+#ifdef __PS3__
+// PlayStation 3 CellOS LV2 caps kernel semaphores (~32K total); PSL1GHT's pthread_rwlock_t
+// allocates multiple sys_semaphores per instance, which exhausts LV2 when constructing
+// hundreds/thousands of CDB tiles. Use a zero-syscall 4-byte atomic RW lock instead.
+struct TileRWLock
+{
+    std::atomic<int> state{0}; // -1 = exclusive writer, >= 0 = shared reader count
+    void lock_shared()
+    {
+        for (;;)
+        {
+            int s = state.load(std::memory_order_relaxed);
+            if (s >= 0 && state.compare_exchange_weak(s, s + 1, std::memory_order_acquire, std::memory_order_relaxed))
+                return;
+            sched_yield();
+        }
+    }
+    void unlock_shared() { state.fetch_sub(1, std::memory_order_release); }
+    void lock()
+    {
+        for (;;)
+        {
+            int expected = 0;
+            if (state.compare_exchange_weak(expected, -1, std::memory_order_acquire, std::memory_order_relaxed))
+                return;
+            sched_yield();
+        }
+    }
+    bool try_lock()
+    {
+        int expected = 0;
+        return state.compare_exchange_strong(expected, -1, std::memory_order_acquire, std::memory_order_relaxed);
+    }
+    void unlock() { state.store(0, std::memory_order_release); }
+};
+using TileLock = TileRWLock;
+#else
+using TileLock = std::shared_mutex;
+#endif
+
 struct TILE
 {
     enum : u32
@@ -52,7 +96,7 @@ struct TILE
 
     std::atomic<u32> state{S_EMPTY};
     std::atomic<u32> last_use{0}; // TILE_GRID::tick stamp
-    std::shared_mutex lock; // shared: traversal; exclusive: load/evict
+    TileLock lock; // shared: traversal; exclusive: load/evict
 };
 
 class XRCDB_API TILE_GRID : Noncopyable
@@ -119,7 +163,7 @@ IC void with_tile(TILE_GRID& G, TILE& t, F&& fn)
     for (int attempt = 0; attempt < 4; ++attempt)
     {
         {
-            std::shared_lock<std::shared_mutex> sl(t.lock);
+            std::shared_lock<TileLock> sl(t.lock);
             if (t.state.load(std::memory_order_acquire) == TILE::S_READY)
             {
                 G.touch(t);

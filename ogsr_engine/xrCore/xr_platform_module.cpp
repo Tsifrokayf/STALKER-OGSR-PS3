@@ -1,7 +1,7 @@
 #include "stdafx.h"
 #include "xr_platform_module.h"
 
-#if !defined(_MSC_VER) && !defined(__SWITCH__)
+#if !defined(_MSC_VER) && !defined(__SWITCH__) && !defined(__PS3__)
 #include <dlfcn.h>
 #endif
 
@@ -20,9 +20,8 @@ namespace xrPlatform
 void* LoadModule(const char* path) { return (void*)LoadLibraryA(path); }
 void* GetSymbol(void* mod, const char* name) { return (void*)GetProcAddress((HMODULE)mod, name); }
 void  UnloadModule(void* mod) { if (mod) FreeLibrary((HMODULE)mod); }
-#elif defined(__SWITCH__)
-// Horizon homebrew cannot load code at run time (no dlopen; a NRO is one static image, and every engine
-// module is already a static library linked into it). "Module not found" is the honest answer.
+#elif defined(__SWITCH__) || defined(__PS3__)
+// Horizon / PS3 homebrew cannot load code at run time (no dlopen; static image). "Module not found" is the honest answer.
 void* LoadModule(const char*) { return nullptr; }
 void* GetSymbol(void*, const char*) { return nullptr; }
 void  UnloadModule(void*) {}

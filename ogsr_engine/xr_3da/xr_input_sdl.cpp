@@ -7,8 +7,21 @@
 #ifdef XR_INPUT_PAD
 #include "nx/xr_nx_pad.h"     // the pad state: libnx HID on the Switch, android/xr_android_pad.cpp on Android
 #include "xr_platform_time.h" // xrPlatform::TickCount64
-#if !defined(__SWITCH__) && !defined(__vita__)
+#if !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__)
 extern "C" void xr_android_pad_finger_down(uint32_t id, float x01, float y01);
+#endif
+#ifdef __PS3__
+extern "C" {
+struct xr_ps3_mouse_state
+{
+    int32_t dx;
+    int32_t dy;
+    int32_t wheel;
+    uint8_t buttons;
+    uint8_t connected;
+};
+void xr_ps3_mouse_poll(xr_ps3_mouse_state* out);
+}
 #endif
 #endif
 
@@ -35,7 +48,7 @@ ENGINE_API bool g_pad_attached = false;
 // современного соответствия -- современных клавиатур с ними не существует,
 // сопоставлены с SDL_SCANCODE_UNKNOWN (никогда не придут от реального SDL).
 // ---------------------------------------------------------------------------
-#ifndef __vita__
+#if !defined(__vita__) && !defined(__PS3__)
 namespace
 {
 struct KeyPair { SDL_Scancode sc; int dik; };
@@ -88,11 +101,11 @@ constexpr KeyPair kKeyMap[] = {
     {SDL_SCANCODE_INTERNATIONAL4, DIK_CONVERT}, {SDL_SCANCODE_INTERNATIONAL5, DIK_NOCONVERT},
 };
 } // namespace
-#endif // !__vita__
+#endif // !__vita__ && !__PS3__
 
 int CInput::ScancodeToDik(SDL_Scancode sc)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     (void)sc;
     return -1;
 #else
@@ -105,7 +118,7 @@ int CInput::ScancodeToDik(SDL_Scancode sc)
 
 SDL_Scancode CInput::DikToScancode(int dik)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     (void)dik;
     return SDL_SCANCODE_UNKNOWN;
 #else
@@ -124,8 +137,8 @@ CInput::CInput(bool bExclusive, int deviceForInit)
 
     Log("Starting INPUT device (SDL2)...");
 
-#if defined(__SWITCH__) || defined(__vita__)
-    // Horizon / PS Vita: no SDL video at all. Input comes straight from native HID (libnx / SceCtrl+SceTouch).
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
+    // Horizon / PS Vita / PS3: no SDL video at all. Input comes straight from native HID (libnx / SceCtrl / ioPad).
     xr_nx_pad_init();
     m_window = nullptr;
 #else
@@ -169,7 +182,7 @@ CInput::~CInput()
     Device.seqFrame.Remove(this);
     Device.seqAppDeactivate.Remove(this);
     Device.seqAppActivate.Remove(this);
-#if !defined(__SWITCH__) && !defined(__vita__)
+#if !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__)
     if (m_text_input_active)
         SDL_StopTextInput();
 #endif
@@ -282,7 +295,7 @@ void CInput::exclusive_mode(const bool exclusive)
     // клавиатуры на SDL нет отдельного эксклюзивного режима -- она всегда
     // "неэксклюзивна" в терминах DirectInput (события идут через ОС как
     // обычно), что и было НЕэксклюзивным путём на Windows.
-#if !defined(__SWITCH__) && !defined(__vita__)
+#if !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__)
     SDL_SetRelativeMouseMode(exclusive ? SDL_TRUE : SDL_FALSE);
 #endif
 }
@@ -312,9 +325,35 @@ void CInput::OnAppDeactivate(void)
 // ---------------------------------------------------------------------------
 void CInput::OnFrame(void)
 {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
     dwCurTime = (u32)xrPlatform::TickCount64();
     PollNxPad();
+#ifdef __PS3__
+    {
+        static uint8_t s_prevPs3MouseBtns = 0;
+        xr_ps3_mouse_state ms{};
+        xr_ps3_mouse_poll(&ms);
+        if (ms.connected)
+        {
+            const uint8_t mChanged = ms.buttons ^ s_prevPs3MouseBtns;
+            // PS3 cellMouse buttons: bit0=LMB, bit1=RMB, bit2=MMB, bit3=X1, bit4=X2
+            // DispatchMouseButton takes SDL numbering: 1=LMB, 2=MMB, 3=RMB, 4=X1, 5=X2
+            static constexpr int kPs3BtnToSdl[5] = {1, 3, 2, 4, 5};
+            for (int b = 0; b < 5; ++b)
+                if (mChanged & (1u << b))
+                    DispatchMouseButton(kPs3BtnToSdl[b], (ms.buttons & (1u << b)) != 0);
+            s_prevPs3MouseBtns = ms.buttons;
+
+            if (!cbStack.empty())
+            {
+                if (ms.dx || ms.dy)
+                    cbStack.back()->IR_OnMouseMove(ms.dx, ms.dy);
+                if (ms.wheel)
+                    cbStack.back()->IR_OnMouseWheel(ms.wheel);
+            }
+        }
+    }
+#endif
 #else
     dwCurTime = SDL_GetTicks();
 
@@ -404,7 +443,7 @@ void CInput::OnFrame(void)
 
 bool CInput::get_dik_name(int dik, char* dest, int dest_sz) const
 {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
     (void)dik; (void)dest; (void)dest_sz;
     return false;
 #else
@@ -422,7 +461,7 @@ bool CInput::get_dik_name(int dik, char* dest, int dest_sz) const
 
 void CInput::clip_cursor(bool clip)
 {
-#if defined(__SWITCH__) || defined(__vita__) || defined(XR_PLATFORM_MOBILE)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__) || defined(XR_PLATFORM_MOBILE)
     (void)clip; // no desktop cursor to grab on Horizon / Vita / Android / iOS
     return;
 #else

@@ -77,6 +77,8 @@ void xrCore::_initialize(LPCSTR _ApplicationName, LogCallback cb, BOOL init_fs,
         {
 #ifdef __vita__
             strcpy_s(ApplicationPath, "ux0:data/stalker_ogsr\\bin\\");
+#elif defined(__PS3__)
+            strcpy_s(ApplicationPath, "/dev_hdd0/stalker_ogsr\\bin\\");
 #else
             string_path fn, dr, di;
             GetModuleFileName(nullptr, fn, sizeof(fn));
@@ -143,6 +145,8 @@ void xrCore::_initialize(LPCSTR _ApplicationName, LogCallback cb, BOOL init_fs,
 
 #ifdef __vita__
         strcpy_s(WorkingPath, "ux0:data/stalker_ogsr");
+#elif defined(__PS3__)
+        strcpy_s(WorkingPath, "/dev_hdd0/stalker_ogsr");
 #endif
         Msg("Working Directory: [%s]", WorkingPath);
         Msg("CommandLine: [%s]", Core.Params);
@@ -211,7 +215,11 @@ const char* xrCore::GetEngineVersion()
 
 constexpr const char* xrCore::GetBuildConfiguration()
 {
-#ifdef _DEBUG
+#ifdef __PS3__
+    return "PS3 Cell PPU";
+#elif defined(__vita__)
+    return "PS Vita ARMv7";
+#elif defined(_DEBUG)
 #ifdef _M_X64
     return "x64_Dbg";
 #else

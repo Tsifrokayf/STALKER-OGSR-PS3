@@ -855,6 +855,10 @@ void spawn(void (*job)())
 
 void StartCheck(bool force)
 {
+#ifdef __PS3__
+    (void)force;
+    return;
+#endif
     if (!force && (s_checked || !g_upd_auto || strstr(Core.Params, "-noupdate")))
         return;
     s_checked = true;

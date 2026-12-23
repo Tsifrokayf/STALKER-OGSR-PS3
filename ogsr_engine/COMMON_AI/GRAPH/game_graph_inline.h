@@ -20,6 +20,38 @@ IC CGameGraph::CGameGraph(IReader* stream, bool separatedGraphs)
     Msg("CGameGraph load started...");
 
     m_nodes = (CVertex*)m_reader->pointer();
+#if XR_BIG_ENDIAN
+    {
+        for (_GRAPH_ID i = 0; i < header().vertex_count(); ++i)
+        {
+            CVertex& v = m_nodes[i];
+            v.tLocalPoint.x = xr_lef32(v.tLocalPoint.x); v.tLocalPoint.y = xr_lef32(v.tLocalPoint.y); v.tLocalPoint.z = xr_lef32(v.tLocalPoint.z);
+            v.tGlobalPoint.x = xr_lef32(v.tGlobalPoint.x); v.tGlobalPoint.y = xr_lef32(v.tGlobalPoint.y); v.tGlobalPoint.z = xr_lef32(v.tGlobalPoint.z);
+            u32 packedId = xr_read_le32(reinterpret_cast<const u8*>(&v) + 24);
+            memcpy(reinterpret_cast<u8*>(&v) + 24, &packedId, 4);
+            v.dwEdgeOffset = xr_le32(v.dwEdgeOffset);
+            v.dwPointOffset = xr_le32(v.dwPointOffset);
+        }
+        CEdge* edges = reinterpret_cast<CEdge*>(m_nodes + header().vertex_count());
+        for (u32 i = 0; i < header().edge_count(); ++i)
+        {
+            u16 vid = xr_read_le16(&edges[i]);
+            float dist = xr_read_lef32(reinterpret_cast<const u8*>(&edges[i]) + 2);
+            memcpy(&edges[i], &vid, 2);
+            memcpy(reinterpret_cast<u8*>(&edges[i]) + 2, &dist, 4);
+        }
+        CLevelPoint* pts = reinterpret_cast<CLevelPoint*>(reinterpret_cast<u8*>(edges) + header().edge_count() * sizeof(CGameGraph::CEdge));
+        for (u32 i = 0; i < header().death_point_count(); ++i)
+        {
+            u8* p = reinterpret_cast<u8*>(&pts[i]);
+            float x = xr_read_lef32(p + 0), y = xr_read_lef32(p + 4), z = xr_read_lef32(p + 8);
+            u32 nid = xr_read_le32(p + 12);
+            float d = xr_read_lef32(p + 16);
+            memcpy(p + 0, &x, 4); memcpy(p + 4, &y, 4); memcpy(p + 8, &z, 4);
+            memcpy(p + 12, &nid, 4); memcpy(p + 16, &d, 4);
+        }
+    }
+#endif
     m_current_level_some_vertex_id = _GRAPH_ID(-1);
     m_enabled.assign(header().vertex_count(), true);
 
@@ -92,7 +124,7 @@ IC const float& CGameGraph::edge_weight(const_iterator i) const { return (i->dis
 
 IC const CGameGraph::CVertex* CGameGraph::vertex(const u32& vertex_id) const
 {
-#if _M_X64
+#if defined(_M_X64) || defined(__LP64__) || defined(__PS3__) || defined(__vita__) || defined(__SWITCH__)
     return (valid_vertex_id(vertex_id)) ? (m_nodes + vertex_id) : (m_nodes + header().vertex_count() - 1);
 #else
     return (m_nodes + vertex_id);
@@ -213,10 +245,10 @@ IC void GameGraph::SLevel::save(IWriter* writer)
 
 IC void GameGraph::CHeader::load(IReader* reader)
 {
-    reader->r(&m_version, sizeof(m_version));
-    reader->r(&m_vertex_count, sizeof(m_vertex_count));
-    reader->r(&m_edge_count, sizeof(m_edge_count));
-    reader->r(&m_death_point_count, sizeof(m_death_point_count));
+    m_version = reader->r_u8();
+    m_vertex_count = reader->r_u16();
+    m_edge_count = reader->r_u32();
+    m_death_point_count = reader->r_u32();
     reader->r(&m_guid, sizeof(m_guid));
 
     u32 level_count = reader->r_u8();
@@ -232,10 +264,10 @@ IC void GameGraph::CHeader::load(IReader* reader)
 
 IC void GameGraph::CHeader::save(IWriter* writer)
 {
-    writer->w(&m_version, sizeof(m_version));
-    writer->w(&m_vertex_count, sizeof(m_vertex_count));
-    writer->w(&m_edge_count, sizeof(m_edge_count));
-    writer->w(&m_death_point_count, sizeof(m_death_point_count));
+    writer->w_u8(m_version);
+    writer->w_u16(m_vertex_count);
+    writer->w_u32(m_edge_count);
+    writer->w_u32(m_death_point_count);
     writer->w(&m_guid, sizeof(m_guid));
 
     VERIFY(m_levels.size() < u32((1) << (8 * sizeof(u8))));
@@ -254,13 +286,14 @@ IC CGameLevelCrossTable* CGameGraph::find_cross_table_for_level(const u32& level
         u32* current_cross_table = m_cross_tables;
         for (const auto& levelPair : header().levels())
         {
+            const u32 ctSize = xr_le32(*current_cross_table);
             if (level_id != levelPair.first)
             {
-                current_cross_table = (u32*)((u8*)current_cross_table + *current_cross_table);
+                current_cross_table = (u32*)((u8*)current_cross_table + ctSize);
                 continue;
             }
 
-            return xr_new<CGameLevelCrossTable>(current_cross_table + 1, *current_cross_table);
+            return xr_new<CGameLevelCrossTable>(current_cross_table + 1, ctSize);
         }
     }
     return nullptr;

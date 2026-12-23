@@ -3,6 +3,17 @@
 #include "particle_actions_collection.h"
 using namespace PAPI;
 
+static inline void xr_r_pDomain(IReader& F, pDomain& d)
+{
+    F.r(&d, sizeof(pDomain));
+#if XR_BIG_ENDIAN
+    static_assert(sizeof(pDomain) % 4 == 0);
+    u32* words = reinterpret_cast<u32*>(&d);
+    for (size_t i = 0; i < sizeof(pDomain) / 4; ++i)
+        words[i] = xr_le32(words[i]);
+#endif
+}
+
 void ParticleAction::Load(IReader& F)
 {
     m_Flags.assign(F.r_u32());
@@ -17,7 +28,7 @@ void ParticleAction::Save(IWriter& F)
 void PAAvoid::Load(IReader& F)
 {
     ParticleAction::Load(F);
-    F.r(&position, sizeof(pDomain));
+    xr_r_pDomain(F, position);
     look_ahead = F.r_float();
     magnitude = F.r_float();
     epsilon = F.r_float();
@@ -35,7 +46,7 @@ void PAAvoid::Save(IWriter& F)
 void PABounce::Load(IReader& F)
 {
     ParticleAction::Load(F);
-    F.r(&position, sizeof(pDomain));
+    xr_r_pDomain(F, position);
     oneMinusFriction = F.r_float();
     resilience = F.r_float();
     cutoffSqr = F.r_float();
@@ -144,7 +155,7 @@ void PAJet::Load(IReader& F)
 {
     ParticleAction::Load(F);
     F.r_fvector3(center);
-    F.r(&acc, sizeof(pDomain));
+    xr_r_pDomain(F, acc);
     magnitude = F.r_float();
     epsilon = F.r_float();
     max_radius = F.r_float();
@@ -234,7 +245,7 @@ void PAOrbitPoint::Save(IWriter& F)
 void PARandomAccel::Load(IReader& F)
 {
     ParticleAction::Load(F);
-    F.r(&gen_acc, sizeof(pDomain));
+    xr_r_pDomain(F, gen_acc);
     gen_accL = gen_acc;
 }
 void PARandomAccel::Save(IWriter& F)
@@ -246,7 +257,7 @@ void PARandomAccel::Save(IWriter& F)
 void PARandomDisplace::Load(IReader& F)
 {
     ParticleAction::Load(F);
-    F.r(&gen_disp, sizeof(pDomain));
+    xr_r_pDomain(F, gen_disp);
     gen_dispL = gen_disp;
 }
 void PARandomDisplace::Save(IWriter& F)
@@ -258,7 +269,7 @@ void PARandomDisplace::Save(IWriter& F)
 void PARandomVelocity::Load(IReader& F)
 {
     ParticleAction::Load(F);
-    F.r(&gen_vel, sizeof(pDomain));
+    xr_r_pDomain(F, gen_vel);
     gen_velL = gen_vel;
 }
 void PARandomVelocity::Save(IWriter& F)
@@ -300,7 +311,7 @@ void PASink::Load(IReader& F)
 {
     ParticleAction::Load(F);
     kill_inside = F.r_u32();
-    F.r(&position, sizeof(pDomain));
+    xr_r_pDomain(F, position);
     positionL = position;
 }
 void PASink::Save(IWriter& F)
@@ -314,7 +325,7 @@ void PASinkVelocity::Load(IReader& F)
 {
     ParticleAction::Load(F);
     kill_inside = F.r_u32();
-    F.r(&velocity, sizeof(pDomain));
+    xr_r_pDomain(F, velocity);
     velocityL = velocity;
 }
 void PASinkVelocity::Save(IWriter& F)
@@ -340,11 +351,11 @@ void PASpeedLimit::Save(IWriter& F)
 void PASource::Load(IReader& F)
 {
     ParticleAction::Load(F);
-    F.r(&position, sizeof(pDomain));
-    F.r(&velocity, sizeof(pDomain));
-    F.r(&rot, sizeof(pDomain));
-    F.r(&size, sizeof(pDomain));
-    F.r(&color, sizeof(pDomain));
+    xr_r_pDomain(F, position);
+    xr_r_pDomain(F, velocity);
+    xr_r_pDomain(F, rot);
+    xr_r_pDomain(F, size);
+    xr_r_pDomain(F, color);
     alpha = F.r_float();
     particle_rate = F.r_float();
     age = F.r_float();

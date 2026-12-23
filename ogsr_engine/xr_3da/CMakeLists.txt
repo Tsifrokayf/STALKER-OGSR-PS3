@@ -33,6 +33,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
 elseif(OGSR_VITA)
     target_link_libraries(xr_3da PRIVATE
         -Wl,--start-group xrGame xrRenderVitaGL xrSound xrParticles xrCDB Luabind xrCore squashfs lzo xr_vita_libc -Wl,--end-group)
+elseif(OGSR_PS3)
+    target_link_libraries(xr_3da PRIVATE
+        -Wl,--start-group xrGame xrRenderRSX xrSound xrParticles xrCDB Luabind xrCore squashfs lzo xr_ps3_libc -Wl,--end-group)
 elseif(APPLE)
     # Apple ld64 resolves static archive cycles natively and does not support GNU --start-group.
     target_link_libraries(xr_3da PRIVATE
@@ -88,6 +91,57 @@ if(OGSR_VITA)
         m
     )
     target_link_options(xr_3da PRIVATE -Wl,-u,pthread_cancel -Wl,-u,_vita_force_pthread_refs -Wl,--wrap=pthread_create)
+elseif(OGSR_PS3)
+    get_target_property(_xr_srcs xr_3da SOURCES)
+    list(FILTER _xr_srcs EXCLUDE REGEX "[Xx]r_input\\.cpp$")
+    set_property(TARGET xr_3da PROPERTY SOURCES ${_xr_srcs})
+    target_sources(xr_3da PRIVATE xr_input_sdl.cpp ps3/xr_ps3_pad.c)
+    target_link_libraries(xr_3da PRIVATE
+        rsx
+        gcm_sys
+        io
+        audio
+        sysutil
+        sysmodule
+        sysfs
+        xr_ps3_libc
+        -Wl,--whole-archive
+        pthread
+        -Wl,--no-whole-archive
+        lv2
+        m
+    )
+    target_link_options(xr_3da PRIVATE
+        -T "${OGSR_ENGINE_DIR}/cmake/ps3_compat/lv2_ogsr.ld"
+        -Wl,-u,pthread_cancel
+        -Wl,-u,_ps3_force_pthread_refs
+        -Wl,--wrap=pthread_create
+        -Wl,--wrap=dup
+        -Wl,--wrap=close
+        -Wl,--wrap=pte_osSemaphoreCancellablePend
+        -Wl,--wrap=pthread_rwlock_init
+        -Wl,--wrap=pthread_rwlock_destroy
+        -Wl,--wrap=pthread_rwlock_rdlock
+        -Wl,--wrap=pthread_rwlock_tryrdlock
+        -Wl,--wrap=pthread_rwlock_wrlock
+        -Wl,--wrap=pthread_rwlock_trywrlock
+        -Wl,--wrap=pthread_rwlock_unlock
+        -Wl,--wrap=pthread_mutex_init
+        -Wl,--wrap=pthread_mutex_destroy
+        -Wl,--wrap=pthread_mutex_lock
+        -Wl,--wrap=pthread_mutex_trylock
+        -Wl,--wrap=pthread_mutex_timedlock
+        -Wl,--wrap=pthread_mutex_unlock
+        -Wl,--wrap=pthread_cond_init
+        -Wl,--wrap=pthread_cond_destroy
+        -Wl,--wrap=pthread_cond_wait
+        -Wl,--wrap=pthread_cond_timedwait
+        -Wl,--wrap=pthread_cond_signal
+        -Wl,--wrap=pthread_cond_broadcast
+        -Wl,--wrap=free
+        -Wl,--wrap=realloc
+        -Wl,--wrap=abort
+    )
 elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     # Xr_input.cpp is an inert stub off-MSVC: use SDL2 keyboard/mouse/gamepad/touch backend on
     # Android, iOS, macOS, and Linux (Steam Deck / PC / ARM64).

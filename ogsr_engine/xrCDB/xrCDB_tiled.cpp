@@ -16,7 +16,12 @@ using namespace Opcode;
 // GB of verts and tris; one fread does it at ~5 GB/s with fifteen cores idle.
 // 0 = map the file instead of copying it (the default); >=1 = copy it on that
 // many readers, which is what the measurement compares against.
+#ifdef __PS3__
+int g_cdb_cache_read_threads = 1; // PS3: read verts/tris into xr_alloc (RSX VRAM spillover) instead of XDR mmap
+extern "C" int xr_ps3_is_vram_ptr(const void* p);
+#else
 int g_cdb_cache_read_threads = 0;
+#endif
 
 // cdb_tile_preload_mb (xr_ioc_cmd.cpp): a level whose whole tile tree fits in
 // this many MB reads it on a background thread right after the cache hit.
@@ -24,8 +29,8 @@ int g_cdb_cache_read_threads = 0;
 // the save load -- the first collision query in each tile (a stalker's
 // activation box coming online) read 2-8 MB from the SD synchronously, 99-145 ms
 // each, on the loading path. 0 = off (demand loads only, as before).
-#ifdef __vita__
-int g_cdb_tile_preload_mb = 0; // PS Vita: demand-load CDB tiles to stay within LPDDR2 RAM
+#if defined(__vita__) || defined(__PS3__)
+int g_cdb_tile_preload_mb = 0; // PS Vita / PS3: demand-load CDB tiles to stay within console RAM
 #else
 int g_cdb_tile_preload_mb = 256;
 #endif
@@ -39,9 +44,15 @@ int g_cdb_tile_preload_mb = 256;
 namespace
 {
 constexpr u32 kTiledCacheMagic = 0x54444358u; // 'XCDT'
+#if XR_BIG_ENDIAN
+constexpr u32 kTiledCacheVersion = 201u; // 64-bit big-endian PS3
+#else
 constexpr u32 kTiledCacheVersion = (sizeof(void*) == 8) ? 1u : 101u;
-#ifdef __vita__
+#endif
+#if defined(__vita__)
 constexpr float kTileSize = 16.f; // PS Vita: 16m tiles keep max tile <= 350 KB (eliminates newlib heap fragmentation OOM!)
+#elif defined(__PS3__)
+constexpr float kTileSize = 64.f; // PS3: 64m tiles (~200 tiles on Cordon) -> fast bake & low seek overhead with GDDR3 pool
 #else
 constexpr float kTileSize = 256.f;
 #endif
@@ -82,6 +93,30 @@ inline size_t decode_link(size_t v, const AABBNoLeafNode* base)
 bool write_all(FILE* f, const void* data, size_t bytes)
 {
     const u8* p = (const u8*)data;
+#ifdef __PS3__
+    if (xr_ps3_is_vram_ptr(p))
+    {
+        constexpr size_t kBounce = 64u << 10;
+        u8* tmp = (u8*)malloc(kBounce);
+        if (!tmp)
+            return false;
+        bool ok = true;
+        while (bytes)
+        {
+            const size_t chunk = std::min<size_t>(bytes, kBounce);
+            memcpy(tmp, p, chunk);
+            if (fwrite(tmp, 1, chunk, f) != chunk)
+            {
+                ok = false;
+                break;
+            }
+            p += chunk;
+            bytes -= chunk;
+        }
+        free(tmp);
+        return ok;
+    }
+#endif
     while (bytes)
     {
         const size_t chunk = std::min<size_t>(bytes, 64u << 20);
@@ -105,6 +140,30 @@ bool read_range(const char* path, u64 offset, void* dst, size_t bytes)
         return false;
     bool ok = (0 == _fseeki64(f, (s64)offset, SEEK_SET));
     u8* p = (u8*)dst;
+#ifdef __PS3__
+    if (ok && xr_ps3_is_vram_ptr(p))
+    {
+        constexpr size_t kBounce = 64u << 10;
+        u8* tmp = (u8*)malloc(kBounce);
+        if (!tmp)
+        {
+            fclose(f);
+            return false;
+        }
+        while (ok && bytes)
+        {
+            const size_t chunk = std::min<size_t>(bytes, kBounce);
+            ok = (fread(tmp, 1, chunk, f) == chunk);
+            if (ok)
+                memcpy(p, tmp, chunk);
+            p += chunk;
+            bytes -= chunk;
+        }
+        free(tmp);
+        fclose(f);
+        return ok;
+    }
+#endif
     while (ok && bytes)
     {
         const size_t chunk = std::min<size_t>(bytes, 64u << 20);
@@ -292,8 +351,8 @@ bool save_tiled(TILE_GRID& G, const char* path, u64 key)
     const s64 dirPos = ok ? _ftelli64(f) : 0;
     ok = ok && write_all(f, dir.data(), nTiles * sizeof(TiledDirEntry)); // placeholder
 
-#ifdef __vita__
-    constexpr u32 kBatch = 4096; // 128 KB scratch on PS Vita instead of 2 MB
+#if defined(__vita__) || defined(__PS3__)
+    constexpr u32 kBatch = 4096; // 128 KB scratch on PS Vita / PS3 instead of 2 MB
 #else
     constexpr u32 kBatch = 65536;
 #endif
@@ -388,8 +447,8 @@ bool TILE_GRID::load_tile(TILE& t)
     timer.Start();
 
     const size_t needBytes = (size_t)t.file_nodes * sizeof(AABBNoLeafNode);
-#ifdef __vita__
-    // PS Vita hard cap: keep resident CDB tile trees <= 24 MB AND evict LRU tiles BEFORE allocating
+#if defined(__vita__) || defined(__PS3__)
+    // PS Vita / PS3 hard cap: keep resident CDB tile trees <= 24 MB AND evict LRU tiles BEFORE allocating
     // so newlib heap never fragments or OOM-crashes when walking into new outdoor tiles!
     constexpr size_t kVitaTileCap = 24u << 20;
     const u32 curIdx = (u32)(&t - tiles.get());
@@ -465,7 +524,7 @@ bool TILE_GRID::load_tile(TILE& t)
     resident_bytes.fetch_add(needBytes, std::memory_order_relaxed);
     touch(t);
 
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     if (resident_bytes.load(std::memory_order_relaxed) > kVitaTileCap)
         evictVitaLru(kVitaTileCap);
 #endif
@@ -521,7 +580,7 @@ bool TILE_GRID::make_ready(TILE& t, bool sync)
     if (!t.file_nodes)
         return false;
 
-    std::unique_lock<std::shared_mutex> ul(t.lock);
+    std::unique_lock<TileLock> ul(t.lock);
     if (t.state.load(std::memory_order_relaxed) == TILE::S_READY)
         return true;
 
@@ -542,8 +601,8 @@ bool TILE_GRID::make_ready(TILE& t, bool sync)
         return true;
     }
 
-#ifdef __vita__
-    Msg("![CDB tiles] Vita tile load skipped (OOM or IO) — skipping rebuild_tile to prevent OOM crash");
+#if defined(__vita__) || defined(__PS3__)
+    Msg("![CDB tiles] Console tile load skipped (OOM or IO) — skipping rebuild_tile to prevent OOM crash");
     return false;
 #else
     Msg("![CDB tiles] tile load FAILED (offset %llu, %u nodes) — rebuilding from resident tris", t.file_offset, t.file_nodes);
@@ -610,8 +669,8 @@ void TILE_GRID::preload_all(const Fvector* focus)
 
 void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, float bubble_radius, BOOL verbose)
 {
-#ifdef __vita__
-    budget_bytes = std::min(budget_bytes, size_t(24u << 20)); // keep CDB tile cache <= 24 MB on PS Vita
+#if defined(__vita__) || defined(__PS3__)
+    budget_bytes = std::min(budget_bytes, size_t(24u << 20)); // keep CDB tile cache <= 24 MB on PS Vita / PS3
 #endif
     const u32 now = tick.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!file)
@@ -623,7 +682,7 @@ void TILE_GRID::update_streaming(const Fvector& focus, size_t budget_bytes, floa
     // prefetch the bubble (one async task in flight; the sync-load path in the
     // queries stays as the correctness fallback)
     // On PS Vita: skip aggressive background prefetch when resident_bytes >= 14 MB so we don't fragment LPDDR2 heap!
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     const bool allowPrefetch = (resident_bytes.load(std::memory_order_relaxed) < (14u << 20));
 #else
     const bool allowPrefetch = true;
@@ -803,7 +862,7 @@ bool MODEL::build_tiled(const Fvector* V, size_t Vcnt, const TRI* T, size_t Tcnt
             if (!build_tile_from_ids(*G, G->tiles[c], ids))
                 failed.store(true, std::memory_order_relaxed);
         };
-#ifndef __vita__
+#if !defined(__vita__) && !defined(__PS3__)
         if (TTAPI)
             jobs.emplace_back(TTAPI->submit(job));
         else
@@ -830,8 +889,8 @@ bool MODEL::build_tiled(const Fvector* V, size_t Vcnt, const TRI* T, size_t Tcnt
         Msg("[CDB tiles] baked %ux%u tiles (%u tris, dup %.2f%%): bin %u ms, build %u ms, save %u ms | tree %.1f MB", G->nx, G->nz, (u32)tris_count,
             totalRefs ? 100.f * float(totalRefs - tris_count) / float(tris_count) : 0.f, binMs, buildMs, timer.GetElapsed_ms(),
             G->resident_bytes.load() / (1024.f * 1024.f));
-#ifdef __vita__
-        // Immediately evict baked tile trees back to disk on PS Vita so level visuals/geometry have max LPDDR2 RAM;
+#if defined(__vita__) || defined(__PS3__)
+        // Immediately evict baked tile trees back to disk on PS Vita / PS3 so level visuals/geometry have max RAM;
         // active tiles around the player demand-load transparently from G->file!
         if (G->file)
         {

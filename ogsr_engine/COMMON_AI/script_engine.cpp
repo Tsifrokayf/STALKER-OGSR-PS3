@@ -26,6 +26,10 @@ local this; \
 module('{0}', package.seeall, function(m) this = m end); \
 {1}";
 
+#if defined(__PS3__)
+extern "C" void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level);
+#endif
+
 static const char* get_lua_traceback(lua_State* L)
 {
     luaL_traceback(L, L, nullptr, 0);
@@ -151,9 +155,8 @@ void CScriptEngine::init()
     extern void export_classes(lua_State * L);
     export_classes(LSVM); //Тут регистрируются все движковые функции, импортированные в скрипты
     luaL_openlibs(LSVM); //Инициализация функций LuaJIT
-#ifdef __vita__
-    // Restore Lua 5.0/5.1 compatibility globals expected by SoC/OGSR scripts (stock VitaSDK libluajit-5.1.a
-    // is built with Lua 5.2 compat which removes string.gfind, math.mod, table.getn/foreach/foreachi).
+#if defined(__vita__) || defined(__PS3__)
+    // Restore Lua 5.0/5.1 compatibility globals expected by SoC/OGSR scripts.
     luaL_dostring(LSVM,
         "if not string.gfind then string.gfind = string.gmatch end "
         "if not math.mod then math.mod = math.fmod end "
@@ -165,10 +168,9 @@ void CScriptEngine::init()
         "if not loadstring and load then loadstring = load end"
     );
 #endif
-#ifdef __SWITCH__
-    // LuaJIT is built without FFI here (interpreter only, see LuaJIT/src/CMakeLists.txt), but the stock
-    // _g.script does FFI = require('ffi'). Give it a module whose every member raises a normal Lua error,
-    // so the one script that actually uses it (ogse_signals' pcall-guarded timer) falls back cleanly.
+#if defined(__SWITCH__) || defined(__PS3__)
+    // LuaJIT FFI is not available on Switch/PS3, but stock _g.script does FFI = require('ffi').
+    // Provide a stub module whose member access raises a normal Lua error so pcall-guarded code falls back cleanly.
     luaL_dostring(LSVM, "package.preload.ffi = function() return setmetatable({}, {__index = function(_, k) error('ffi.' .. tostring(k) .. ' is not available on this platform', 2) end}) end");
 #endif
     // world_property(id, bool) is a value: every add_precondition/add_effect COPIES it, and it has only const methods.
@@ -586,8 +588,8 @@ void CScriptEngine::script_log(ScriptStorage::ELuaMessageType tLuaMessageType, c
 {
 }
 
-#ifdef __vita__
-// Stock VitaSDK libluajit-5.1.a lacks OGSR's +RvP lj_lex.c patch allowing C-style // and /* */ comments
+#if defined(__vita__) || defined(__PS3__)
+// Stock VitaSDK libluajit-5.1.a and pure-C Lua 5.1.5 on PS3 lack OGSR's +RvP lj_lex.c patch allowing C-style // and /* */ comments
 // in .script files. Translate them in-place (preserving exact byte length and line numbers) before luaL_loadbuffer.
 static std::string vita_strip_c_comments(std::string_view src)
 {
@@ -675,7 +677,7 @@ bool CScriptEngine::load_buffer(lua_State* L, const char* caBuffer, size_t tSize
                                  const char* caNameSpaceName) // KRodin: эта функция форматирует содержимое скрипта используя FILE_HEADER и после этого загружает его в lua
 {
     int l_iErrorCode = 0;
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     const std::string vita_clean = vita_strip_c_comments(std::string_view{caBuffer, tSize});
     const std::string_view strbuf{vita_clean};
 #else

@@ -43,7 +43,7 @@ inline u64 GetCLK()
 #endif
     return v;
 }
-#elif defined(__vita__)
+#elif defined(__vita__) || defined(__PS3__)
 inline u64 GetCLK() { return xr_nx_ticks(); }
 #else
 inline u64 GetCLK() { return __rdtsc(); }

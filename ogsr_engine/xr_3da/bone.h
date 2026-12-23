@@ -283,7 +283,13 @@ struct ECORE_API SJointIKData
     bool Import(IReader& F, u16 vers)
     {
         type = (EJointType)F.r_u32();
-        F.r(limits, sizeof(SJointLimit) * 3);
+        for (auto& l : limits)
+        {
+            l.limit.x = F.r_float();
+            l.limit.y = F.r_float();
+            l.spring_factor = F.r_float();
+            l.damping_factor = F.r_float();
+        }
         spring_factor = F.r_float();
         damping_factor = F.r_float();
         ik_flags.flags = F.r_u32();

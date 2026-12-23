@@ -23,7 +23,7 @@
 // нет вообще -- SDL_Window создаётся и управляется этим классом целиком.
 // ---------------------------------------------------------------------------
 
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
 struct SDL_Window;
 using SDL_Scancode = int;
 #ifndef SDL_SCANCODE_UNKNOWN

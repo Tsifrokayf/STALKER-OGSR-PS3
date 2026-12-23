@@ -1,0 +1,20 @@
+// PlayStation 3 RSX 2D UI Vertex Program
+// Author: Tsifrokayf | Thanks: babasha, lesad710, OGSR Engine Team
+
+void main(
+    float3 pos : POSITION,
+    float2 uv  : TEXCOORD0,
+    float4 col : COLOR0,
+    uniform float4 uScreenScale,
+    out float4 oPos : POSITION,
+    out float2 oUv  : TEXCOORD0,
+    out float4 oCol : COLOR0
+)
+{
+    oPos = float4(pos.x * uScreenScale.x + uScreenScale.z,
+                  pos.y * uScreenScale.y + uScreenScale.w,
+                  0.0,
+                  1.0);
+    oUv  = uv;
+    oCol = col;
+}

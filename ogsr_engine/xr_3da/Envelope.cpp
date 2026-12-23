@@ -49,6 +49,10 @@ void CEnvelope::Load_1(IReader& F)
 {
     Clear();
     F.r(behavior, sizeof(int) * 2);
+#if XR_BIG_ENDIAN
+    behavior[0] = xr_les32(behavior[0]);
+    behavior[1] = xr_les32(behavior[1]);
+#endif
     int y = F.r_u32();
     keys.resize(y);
     for (auto& key : keys)

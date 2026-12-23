@@ -194,8 +194,8 @@ void rt_ensure_started()
 
 void RT_Enqueue(std::function<void()> job)
 {
-#ifdef __vita__
-    // vitaGL / sceGxm is strictly single-threaded: execute render jobs inline on the main thread.
+#if defined(__vita__) || defined(__PS3__)
+    // vitaGL / PS3 RSX FIFO is single-threaded: execute render jobs inline on the main thread.
     const u32 slot = RT::Slot();
     RT::SetRecordSlot(slot);
     if (job) job();

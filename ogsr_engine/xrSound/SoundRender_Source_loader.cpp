@@ -145,7 +145,7 @@ void CSoundRender_Source::LoadWave(LPCSTR pName)
     OggVorbis_File ovf;
     constexpr ov_callbacks ovc = {ov_read_func, ov_seek_func, ov_close_func, ov_tell_func};
     IReader* wave = FS.r_open(pname.c_str());
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     if (!wave || !wave->length())
     {
         if (wave) FS.r_close(wave);
@@ -155,7 +155,7 @@ void CSoundRender_Source::LoadWave(LPCSTR pName)
     if (!wave || !wave->length())
     {
         if (wave) FS.r_close(wave);
-        Msg("! [Sound] Vita fallback to $no_sound.ogg for [%s]", pname.c_str());
+        Msg("! [Sound] Console fallback to $no_sound.ogg for [%s]", pname.c_str());
         string_path fallbackFn{};
         FS.update_path(fallbackFn, "$game_sounds$", "$no_sound.ogg");
         pname = fallbackFn;

@@ -589,7 +589,12 @@ float CSoundRender_Core::occ_transmission(const Fvector& from, const Fvector& to
         const u32 n = u32(C.r_count());
         const CDB::RESULT* R = C.r_begin();
         for (u32 k = 0; k < n; ++k)
-            T *= *(const float*)&R[k].dummy;
+        {
+            u32 occ_bits = (u32)R[k].dummy;
+            float occ_val = 1.f;
+            memcpy(&occ_val, &occ_bits, sizeof(occ_val));
+            T *= occ_val;
+        }
     }
     return T < .01f ? 0.f : T;
 }
@@ -639,7 +644,10 @@ float CSoundRender_Core::get_occlusion_to(const Fvector& hear_pt, const Fvector&
             for (u32 k = 0; k < r_cnt; k++)
             {
                 CDB::RESULT* R = _B + k;
-                occ_value *= *(float*)&R->dummy;
+                u32 occ_bits = (u32)R->dummy;
+                float occ_val = 1.f;
+                memcpy(&occ_val, &occ_bits, sizeof(occ_val));
+                occ_value *= occ_val;
             }
         }
     }
@@ -701,7 +709,10 @@ float CSoundRender_Core::get_occlusion(Fvector& P, float R, Fvector* occ)
             for (u32 k = 0; k < r_cnt; k++)
             {
                 CDB::RESULT* R = _B + k;
-                occ_value *= *(float*)&R->dummy;
+                u32 occ_bits = (u32)R->dummy;
+                float occ_val = 1.f;
+                memcpy(&occ_val, &occ_bits, sizeof(occ_val));
+                occ_value *= occ_val;
             }
         }
     }

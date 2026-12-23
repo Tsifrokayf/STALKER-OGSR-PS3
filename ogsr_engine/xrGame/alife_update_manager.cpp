@@ -488,8 +488,8 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
     Fvector holder_safe_angles = Fvector().set(flt_max, flt_max, flt_max);
     CSE_ALifeObject* holder = 0;
 
-    net_packet.r(&graph().actor()->m_tGraphID, sizeof(graph().actor()->m_tGraphID));
-    net_packet.r(&graph().actor()->m_tNodeID, sizeof(graph().actor()->m_tNodeID));
+    net_packet.r_u16(graph().actor()->m_tGraphID);
+    net_packet.r_u32(graph().actor()->m_tNodeID);
     net_packet.r_vec3(graph().actor()->o_Position);
     net_packet.r_vec3(graph().actor()->o_Angle);
 
@@ -695,13 +695,13 @@ void CALifeUpdateManager::jump_to_level(LPCSTR level_name) const
 
     NET_Packet net_packet;
     net_packet.w_begin(M_CHANGE_LEVEL);
-    net_packet.w(&dest, sizeof(dest));
+    net_packet.w_u16(dest);
 
     u32 vertex_id = ai().game_graph().vertex(dest)->level_vertex_id();
-    net_packet.w(&vertex_id, sizeof(vertex_id));
+    net_packet.w_u32(vertex_id);
 
     Fvector level_point = ai().game_graph().vertex(dest)->level_point();
-    net_packet.w(&level_point, sizeof(level_point));
+    net_packet.w_vec3(level_point);
     net_packet.w_vec3(Fvector().set(0.f, 0.f, 0.f));
     Level().Send(net_packet, net_flags(TRUE));
 }

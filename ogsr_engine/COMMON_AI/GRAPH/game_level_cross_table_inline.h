@@ -50,18 +50,18 @@ IC const CGameLevelCrossTable::CCell& CGameLevelCrossTable::vertex(u32 level_ver
     return (m_tpaCrossTable[level_vertex_id]);
 }
 
-IC u32 CGameLevelCrossTable::CHeader::version() const { return (dwVersion); }
+IC u32 CGameLevelCrossTable::CHeader::version() const { return xr_le32(dwVersion); }
 
-IC u32 CGameLevelCrossTable::CHeader::level_vertex_count() const { return (dwNodeCount); }
+IC u32 CGameLevelCrossTable::CHeader::level_vertex_count() const { return xr_le32(dwNodeCount); }
 
-IC u32 CGameLevelCrossTable::CHeader::game_vertex_count() const { return (dwGraphPointCount); }
+IC u32 CGameLevelCrossTable::CHeader::game_vertex_count() const { return xr_le32(dwGraphPointCount); }
 
 IC const xrGUID& CGameLevelCrossTable::CHeader::level_guid() const { return (m_level_guid); }
 
 IC const xrGUID& CGameLevelCrossTable::CHeader::game_guid() const { return (m_game_guid); }
 
-IC GameGraph::_GRAPH_ID CGameLevelCrossTable::CCell::game_vertex_id() const { return (tGraphIndex); }
+IC GameGraph::_GRAPH_ID CGameLevelCrossTable::CCell::game_vertex_id() const { return xr_le16(tGraphIndex); }
 
-IC float CGameLevelCrossTable::CCell::distance() const { return (fDistance); }
+IC float CGameLevelCrossTable::CCell::distance() const { return xr_lef32(fDistance); }
 
 IC const CGameLevelCrossTable::CHeader& CGameLevelCrossTable::header() const { return (m_tCrossTableHeader); }

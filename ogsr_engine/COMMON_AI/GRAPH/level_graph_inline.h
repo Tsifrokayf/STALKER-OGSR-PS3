@@ -22,7 +22,7 @@ ICF bool CLevelGraph::valid_vertex_id(u32 id) const
 
 ICF CLevelGraph::CVertex* CLevelGraph::vertex(const u32 vertex_id) const
 {
-#if _M_X64
+#if defined(_M_X64) || defined(__LP64__) || defined(__PS3__) || defined(__vita__) || defined(__SWITCH__)
     return (valid_vertex_id(vertex_id)) ? (m_nodes->begin() + vertex_id) : (m_nodes->end() - 1);
 #else
     return (m_nodes->begin() + vertex_id);

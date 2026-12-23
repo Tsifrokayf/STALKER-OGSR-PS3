@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "xr_endian.h"
+
 constexpr auto CFS_CompressMark = 1ul << 31ul;
 
 XRCORE_API void VerifyPath(const std::string_view path);
@@ -29,16 +31,16 @@ public:
 
     virtual void w(const void* ptr, size_t count) = 0;
 
-    // generalized writing functions
-    IC void w_u64(u64 d) { w(&d, sizeof(u64)); }
-    IC void w_u32(u32 d) { w(&d, sizeof(u32)); }
-    IC void w_u16(u16 d) { w(&d, sizeof(u16)); }
+    // generalized writing functions (always Little-Endian on disk for cross-platform PC/PS3 compatibility)
+    IC void w_u64(u64 d) { d = xr_le64(d); w(&d, sizeof(u64)); }
+    IC void w_u32(u32 d) { d = xr_le32(d); w(&d, sizeof(u32)); }
+    IC void w_u16(u16 d) { d = xr_le16(d); w(&d, sizeof(u16)); }
     IC void w_u8(u8 d) { w(&d, sizeof(u8)); }
-    IC void w_s64(s64 d) { w(&d, sizeof(s64)); }
-    IC void w_s32(s32 d) { w(&d, sizeof(s32)); }
-    IC void w_s16(s16 d) { w(&d, sizeof(s16)); }
+    IC void w_s64(s64 d) { d = xr_les64(d); w(&d, sizeof(s64)); }
+    IC void w_s32(s32 d) { d = xr_les32(d); w(&d, sizeof(s32)); }
+    IC void w_s16(s16 d) { d = xr_les16(d); w(&d, sizeof(s16)); }
     IC void w_s8(s8 d) { w(&d, sizeof(s8)); }
-    IC void w_float(float d) { w(&d, sizeof(float)); }
+    IC void w_float(float d) { d = xr_lef32(d); w(&d, sizeof(float)); }
     IC void w_string(const char* p)
     {
         w(p, (u32)xr_strlen(p));
@@ -61,13 +63,13 @@ public:
         w(p.c_str() ? p.c_str() : "", p.size());
         w_u8(0);
     }
-    IC void w_fcolor(const Fcolor& v) { w(&v, sizeof(Fcolor)); }
-    IC void w_fvector4(const Fvector4& v) { w(&v, sizeof(Fvector4)); }
-    IC void w_fvector3(const Fvector3& v) { w(&v, sizeof(Fvector3)); }
-    IC void w_fvector2(const Fvector2& v) { w(&v, sizeof(Fvector2)); }
-    IC void w_ivector4(const Ivector4& v) { w(&v, sizeof(Ivector4)); }
-    IC void w_ivector3(const Ivector3& v) { w(&v, sizeof(Ivector3)); }
-    IC void w_ivector2(const Ivector2& v) { w(&v, sizeof(Ivector2)); }
+    IC void w_fcolor(const Fcolor& v) { w_float(v.r); w_float(v.g); w_float(v.b); w_float(v.a); }
+    IC void w_fvector4(const Fvector4& v) { w_float(v.x); w_float(v.y); w_float(v.z); w_float(v.w); }
+    IC void w_fvector3(const Fvector3& v) { w_float(v.x); w_float(v.y); w_float(v.z); }
+    IC void w_fvector2(const Fvector2& v) { w_float(v.x); w_float(v.y); }
+    IC void w_ivector4(const Ivector4& v) { w_s32(v.x); w_s32(v.y); w_s32(v.z); w_s32(v.w); }
+    IC void w_ivector3(const Ivector3& v) { w_s32(v.x); w_s32(v.y); w_s32(v.z); }
+    IC void w_ivector2(const Ivector2& v) { w_s32(v.x); w_s32(v.y); }
 
     // quant writing functions
     IC void w_float_q16(float a, float min, float max)
@@ -163,31 +165,42 @@ public:
     {
         Fvector tmp;
         r(&tmp, 3 * sizeof(float));
+#if XR_BIG_ENDIAN
+        tmp.x = xr_lef32(tmp.x);
+        tmp.y = xr_lef32(tmp.y);
+        tmp.z = xr_lef32(tmp.z);
+#endif
         return tmp;
     };
     virtual Fvector4 r_vec4()
     {
         Fvector4 tmp;
         r(&tmp, 4 * sizeof(float));
+#if XR_BIG_ENDIAN
+        tmp.x = xr_lef32(tmp.x);
+        tmp.y = xr_lef32(tmp.y);
+        tmp.z = xr_lef32(tmp.z);
+        tmp.w = xr_lef32(tmp.w);
+#endif
         return tmp;
     };
     virtual u64 r_u64()
     {
         u64 tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_le64(tmp);
     };
     virtual u32 r_u32()
     {
         u32 tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_le32(tmp);
     };
     virtual u16 r_u16()
     {
         u16 tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_le16(tmp);
     };
     virtual u8 r_u8()
     {
@@ -199,19 +212,19 @@ public:
     {
         s64 tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_les64(tmp);
     };
     virtual s32 r_s32()
     {
         s32 tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_les32(tmp);
     };
     virtual s16 r_s16()
     {
         s16 tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_les16(tmp);
     };
     virtual s8 r_s8()
     {
@@ -223,16 +236,58 @@ public:
     {
         float tmp;
         r(&tmp, sizeof(tmp));
-        return tmp;
+        return xr_lef32(tmp);
     };
 
-    virtual void r_fvector4(Fvector4& v) { r(&v, sizeof(Fvector4)); }
-    virtual void r_fvector3(Fvector3& v) { r(&v, sizeof(Fvector3)); }
-    virtual void r_fvector2(Fvector2& v) { r(&v, sizeof(Fvector2)); }
-    virtual void r_ivector4(Ivector4& v) { r(&v, sizeof(Ivector4)); }
-    virtual void r_ivector4(Ivector3& v) { r(&v, sizeof(Ivector3)); }
-    virtual void r_ivector4(Ivector2& v) { r(&v, sizeof(Ivector2)); }
-    virtual void r_fcolor(Fcolor& v) { r(&v, sizeof(Fcolor)); }
+    virtual void r_fvector4(Fvector4& v)
+    {
+        r(&v, sizeof(Fvector4));
+#if XR_BIG_ENDIAN
+        v.x = xr_lef32(v.x); v.y = xr_lef32(v.y); v.z = xr_lef32(v.z); v.w = xr_lef32(v.w);
+#endif
+    }
+    virtual void r_fvector3(Fvector3& v)
+    {
+        r(&v, sizeof(Fvector3));
+#if XR_BIG_ENDIAN
+        v.x = xr_lef32(v.x); v.y = xr_lef32(v.y); v.z = xr_lef32(v.z);
+#endif
+    }
+    virtual void r_fvector2(Fvector2& v)
+    {
+        r(&v, sizeof(Fvector2));
+#if XR_BIG_ENDIAN
+        v.x = xr_lef32(v.x); v.y = xr_lef32(v.y);
+#endif
+    }
+    virtual void r_ivector4(Ivector4& v)
+    {
+        r(&v, sizeof(Ivector4));
+#if XR_BIG_ENDIAN
+        v.x = xr_les32(v.x); v.y = xr_les32(v.y); v.z = xr_les32(v.z); v.w = xr_les32(v.w);
+#endif
+    }
+    virtual void r_ivector4(Ivector3& v)
+    {
+        r(&v, sizeof(Ivector3));
+#if XR_BIG_ENDIAN
+        v.x = xr_les32(v.x); v.y = xr_les32(v.y); v.z = xr_les32(v.z);
+#endif
+    }
+    virtual void r_ivector4(Ivector2& v)
+    {
+        r(&v, sizeof(Ivector2));
+#if XR_BIG_ENDIAN
+        v.x = xr_les32(v.x); v.y = xr_les32(v.y);
+#endif
+    }
+    virtual void r_fcolor(Fcolor& v)
+    {
+        r(&v, sizeof(Fcolor));
+#if XR_BIG_ENDIAN
+        v.r = xr_lef32(v.r); v.g = xr_lef32(v.g); v.b = xr_lef32(v.b); v.a = xr_lef32(v.a);
+#endif
+    }
 
     virtual float r_float_q16(float min, float max)
     {
@@ -526,109 +581,131 @@ public:
 
     IC Fvector r_vec3() override
     {
-        auto tmp = *reinterpret_cast<Fvector*>(&data[Pos]);
+        Fvector tmp;
+        tmp.x = xr_read_lef32(&data[Pos]);
+        tmp.y = xr_read_lef32(&data[Pos + 4]);
+        tmp.z = xr_read_lef32(&data[Pos + 8]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC Fvector4 r_vec4() override
     {
-        auto tmp = *reinterpret_cast<Fvector4*>(&data[Pos]);
+        Fvector4 tmp;
+        tmp.x = xr_read_lef32(&data[Pos]);
+        tmp.y = xr_read_lef32(&data[Pos + 4]);
+        tmp.z = xr_read_lef32(&data[Pos + 8]);
+        tmp.w = xr_read_lef32(&data[Pos + 12]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC u64 r_u64() override
     {
-        auto tmp = *reinterpret_cast<u64*>(&data[Pos]);
+        u64 tmp = xr_read_le64(&data[Pos]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC u32 r_u32() override
     {
-        auto tmp = *reinterpret_cast<u32*>(&data[Pos]);
+        u32 tmp = xr_read_le32(&data[Pos]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC u16 r_u16() override
     {
-        auto tmp = *reinterpret_cast<u16*>(&data[Pos]);
+        u16 tmp = xr_read_le16(&data[Pos]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC u8 r_u8() override
     {
-        auto tmp = *reinterpret_cast<u8*>(&data[Pos]);
+        u8 tmp = *reinterpret_cast<const u8*>(&data[Pos]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC s64 r_s64() override
     {
-        auto tmp = *reinterpret_cast<s64*>(&data[Pos]);
+        s64 tmp = static_cast<s64>(xr_read_le64(&data[Pos]));
         advance(sizeof(tmp));
         return tmp;
     }
     IC s32 r_s32() override
     {
-        auto tmp = *reinterpret_cast<s32*>(&data[Pos]);
+        s32 tmp = static_cast<s32>(xr_read_le32(&data[Pos]));
         advance(sizeof(tmp));
         return tmp;
     }
     IC s16 r_s16() override
     {
-        auto tmp = *reinterpret_cast<s16*>(&data[Pos]);
+        s16 tmp = static_cast<s16>(xr_read_le16(&data[Pos]));
         advance(sizeof(tmp));
         return tmp;
     }
     IC s8 r_s8() override
     {
-        auto tmp = *reinterpret_cast<s8*>(&data[Pos]);
+        s8 tmp = *reinterpret_cast<const s8*>(&data[Pos]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC float r_float() override
     {
-        auto tmp = *reinterpret_cast<float*>(&data[Pos]);
+        float tmp = xr_read_lef32(&data[Pos]);
         advance(sizeof(tmp));
         return tmp;
     }
     IC void r_fvector4(Fvector4& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.x = xr_read_lef32(&data[Pos]);
+        v.y = xr_read_lef32(&data[Pos + 4]);
+        v.z = xr_read_lef32(&data[Pos + 8]);
+        v.w = xr_read_lef32(&data[Pos + 12]);
         advance(sizeof(v));
     }
     IC void r_fvector3(Fvector3& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.x = xr_read_lef32(&data[Pos]);
+        v.y = xr_read_lef32(&data[Pos + 4]);
+        v.z = xr_read_lef32(&data[Pos + 8]);
         advance(sizeof(v));
     }
     IC void r_fvector2(Fvector2& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.x = xr_read_lef32(&data[Pos]);
+        v.y = xr_read_lef32(&data[Pos + 4]);
         advance(sizeof(v));
     }
     IC void r_ivector4(Ivector4& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.x = static_cast<s32>(xr_read_le32(&data[Pos]));
+        v.y = static_cast<s32>(xr_read_le32(&data[Pos + 4]));
+        v.z = static_cast<s32>(xr_read_le32(&data[Pos + 8]));
+        v.w = static_cast<s32>(xr_read_le32(&data[Pos + 12]));
         advance(sizeof(v));
     }
     IC void r_ivector4(Ivector3& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.x = static_cast<s32>(xr_read_le32(&data[Pos]));
+        v.y = static_cast<s32>(xr_read_le32(&data[Pos + 4]));
+        v.z = static_cast<s32>(xr_read_le32(&data[Pos + 8]));
         advance(sizeof(v));
     }
     IC void r_ivector4(Ivector2& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.x = static_cast<s32>(xr_read_le32(&data[Pos]));
+        v.y = static_cast<s32>(xr_read_le32(&data[Pos + 4]));
         advance(sizeof(v));
     }
     IC void r_fcolor(Fcolor& v) override
     {
-        v = *reinterpret_cast<decltype(&v)>(&data[Pos]);
+        v.r = xr_read_lef32(&data[Pos]);
+        v.g = xr_read_lef32(&data[Pos + 4]);
+        v.b = xr_read_lef32(&data[Pos + 8]);
+        v.a = xr_read_lef32(&data[Pos + 12]);
         advance(sizeof(v));
     }
 
     IC float r_float_q16(float min, float max) override
     {
-        auto& val = *reinterpret_cast<u16*>(&data[Pos]);
+        u16 val = xr_read_le16(&data[Pos]);
         advance(sizeof(val));
         float A = (float(val) * (max - min)) / 65535.f + min; // floating-point-error possible
         VERIFY((A >= min - EPS_S) && (A <= max + EPS_S));
@@ -636,7 +713,7 @@ public:
     }
     IC float r_float_q8(float min, float max) override
     {
-        auto& val = *reinterpret_cast<u8*>(&data[Pos]);
+        u8 val = *reinterpret_cast<const u8*>(&data[Pos]);
         advance(sizeof(val));
         float A = (float(val) / 255.0001f) * (max - min) + min; // floating-point-error possible
         VERIFY(A >= min && A <= max);
@@ -644,15 +721,15 @@ public:
     }
     IC void r_dir(Fvector& A) override
     {
-        auto& t = *reinterpret_cast<u16*>(&data[Pos]);
+        u16 t = xr_read_le16(&data[Pos]);
         advance(sizeof(t));
         pvDecompress(A, t);
     }
     IC void r_sdir(Fvector& A) override
     {
-        auto& t = *reinterpret_cast<u16*>(&data[Pos]);
+        u16 t = xr_read_le16(&data[Pos]);
         advance(sizeof(t));
-        auto& s = *reinterpret_cast<float*>(&data[Pos]);
+        float s = xr_read_lef32(&data[Pos]);
         advance(sizeof(s));
         pvDecompress(A, t);
         A.mul(s);

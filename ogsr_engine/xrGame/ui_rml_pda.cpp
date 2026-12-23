@@ -1235,7 +1235,7 @@ void map_frame()
         s_pad_mode = true;
     }
     float zk = 0.f;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__PS3__)
     if (held(DIK_Y)) // the pad's X
         zk += 1.f;
     if (held(DIK_R)) // the pad's Y
@@ -2358,8 +2358,8 @@ bool UIRmlInternal::PdaKey(int dik, PadBtn pad)
     if (bind == kACTIVE_JOBS || bind == kMAP || bind == kCONTACTS)
     {
         const int want = bind == kACTIVE_JOBS ? eptQuests : bind == kMAP ? eptMap : eptContacts;
-#ifdef __SWITCH__
-        UIRml::ScreenClose("pda"); // Minus held: the same button that opened it
+#if defined(__SWITCH__) || defined(__PS3__)
+        UIRml::ScreenClose("pda"); // Minus / Select held: the same button that opened it
 #else
         if (want == s_tab)
             UIRml::ScreenClose("pda");

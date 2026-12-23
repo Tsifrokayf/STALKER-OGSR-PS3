@@ -680,12 +680,12 @@ static void invalid_parameter_handler(const wchar_t* expression, const wchar_t* 
 }
 #endif
 
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
 #include <malloc.h>
 static void std_out_of_memory_handler()
 {
     struct mallinfo mi = mallinfo();
-    fprintf(stderr, "[ogsr/vita] OOM! newlib heap arena=%u MB used=%u MB free=%u MB top=%u KB chunks=%d\n",
+    fprintf(stderr, "[ogsr/console] OOM! newlib heap arena=%u MB used=%u MB free=%u MB top=%u KB chunks=%d\n",
             (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20),
             (unsigned)(mi.keepcost >> 10), mi.ordblks);
     fflush(stderr);
@@ -743,7 +743,7 @@ void xrDebug::_initialize()
     // абортит без хука на уровне рантайма) -- честный пробел, а не
     // регресс: вызов чистой виртуальной функции всё так же валит процесс,
     // просто минуя handler_base()/Debug.backend().
-#ifndef __ANDROID__ // Android: debuggerd's own handler writes a tombstone with the full native stack (adb logcat -s DEBUG)
+#if !defined(__ANDROID__) && !defined(__PS3__) // Android: debuggerd; PS3: LV2 lv2_exception handler / RPCS3 backtrace
     signal(SIGSEGV, posix_fatal_signal_handler);
     signal(SIGBUS, posix_fatal_signal_handler);
 #endif

@@ -230,15 +230,15 @@ std::string BuildStackTrace(const char* header)
       // external dependency (libunwind не нужен -- есть в glibc из коробки).
 
 #include <sstream>
-#if defined(__SWITCH__) || defined(__vita__)
-#include "xr_platform_nx_backtrace.h" // Horizon/Vita: no backtrace(); capture yields no frames
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
+#include "xr_platform_nx_backtrace.h" // Horizon/Vita/PS3: no backtrace(); capture yields no frames
 #elif defined(__ANDROID__)
 #include "xr_platform_android_backtrace.h" // bionic has backtrace() only from API 33
 #else
 #include <execinfo.h>
 #endif
-#if !defined(__SWITCH__) && !defined(__vita__)
-#include <dlfcn.h> // dladdr; Horizon/Vita have neither
+#if !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__)
+#include <dlfcn.h> // dladdr; Horizon/Vita/PS3 have neither
 #endif
 #include <cxxabi.h>
 #include <memory>
@@ -267,7 +267,7 @@ static std::string resolve_one(const void* addr)
     xr_nx_describe_addr(addr, buf, sizeof(buf));
     out << buf;
     return out.str();
-#elif defined(__vita__)
+#elif defined(__vita__) || defined(__PS3__)
     out << addr;
     return out.str();
 #else

@@ -24,6 +24,49 @@ struct CLoader
         {
             static_assert(!std::is_polymorphic_v<T>, "Cannot_load_polymorphic_classes_as_binary_data");
             stream.r(&data, sizeof(T));
+#if XR_BIG_ENDIAN
+            using RawT = std::remove_cv_t<T>;
+            if constexpr (std::is_integral_v<RawT> || std::is_enum_v<RawT>)
+            {
+                if constexpr (sizeof(RawT) == 2)
+                {
+                    u16 tmp = 0; memcpy(&tmp, &data, 2); tmp = xr_le16(tmp); memcpy(&data, &tmp, 2);
+                }
+                else if constexpr (sizeof(RawT) == 4)
+                {
+                    u32 tmp = 0; memcpy(&tmp, &data, 4); tmp = xr_le32(tmp); memcpy(&data, &tmp, 4);
+                }
+                else if constexpr (sizeof(RawT) == 8)
+                {
+                    u64 tmp = 0; memcpy(&tmp, &data, 8); tmp = xr_le64(tmp); memcpy(&data, &tmp, 8);
+                }
+            }
+            else if constexpr (std::is_same_v<RawT, float>)
+            {
+                data = xr_lef32(data);
+            }
+            else if constexpr (std::is_same_v<RawT, double>)
+            {
+                data = xr_lef64(data);
+            }
+            else if constexpr (std::is_same_v<RawT, Fvector2>)
+            {
+                data.x = xr_lef32(data.x); data.y = xr_lef32(data.y);
+            }
+            else if constexpr (std::is_same_v<RawT, Fvector3>)
+            {
+                data.x = xr_lef32(data.x); data.y = xr_lef32(data.y); data.z = xr_lef32(data.z);
+            }
+            else if constexpr (std::is_same_v<RawT, Fvector4>)
+            {
+                data.x = xr_lef32(data.x); data.y = xr_lef32(data.y); data.z = xr_lef32(data.z); data.w = xr_lef32(data.w);
+            }
+            else if constexpr (std::is_same_v<RawT, Fmatrix>)
+            {
+                float* m = reinterpret_cast<float*>(&data);
+                for (int mi = 0; mi < 16; ++mi) m[mi] = xr_lef32(m[mi]);
+            }
+#endif
         }
         IC static void load_data(T& data, M& stream, const P& p, std::true_type)
         {

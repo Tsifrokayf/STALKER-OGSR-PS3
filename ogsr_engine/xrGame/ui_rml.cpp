@@ -1193,8 +1193,8 @@ float ui_scale()
         return g_ui_scale;
 #if defined(XR_PLATFORM_MOBILE) || defined(__vita__)
     return 1.25f;
-#elif defined(__SWITCH__)
-    return Device.dwHeight <= 720 ? 1.2f : 1.f; // handheld; docked it is a TV
+#elif defined(__SWITCH__) || defined(__PS3__)
+    return Device.dwHeight <= 720 ? 1.15f : 1.f; // 720p console TV / handheld
 #else
     return 1.f;
 #endif

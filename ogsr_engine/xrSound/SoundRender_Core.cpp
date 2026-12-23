@@ -145,8 +145,8 @@ void CSoundRender_Core::_initialize(int stage)
 
     // Cache
     cache_bytes_per_line = (sdef_target_block / 8) * 352800 / 1000;
-#ifdef __vita__
-    // PS Vita low-RAM mode: CSoundRender_Cache doubles _total_kb_approx, so 2 MB -> 4 MB real cache (saves ~60 MB!)
+#if defined(__vita__) || defined(__PS3__)
+    // PS Vita / PS3 low-RAM mode: CSoundRender_Cache doubles _total_kb_approx, so 2 MB -> 4 MB real cache (saves ~60 MB!)
     const int vitaCacheMB = std::min(psSoundCacheSizeMB, 2);
     cache.initialize(vitaCacheMB * 1024, cache_bytes_per_line);
 #else
@@ -265,7 +265,7 @@ void CSoundRender_Core::env_save_all() const
 void CSoundRender_Core::_restart()
 {
     cache.destroy();
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     const int vitaCacheMB = std::min(psSoundCacheSizeMB, 2);
     cache.initialize(vitaCacheMB * 1024, cache_bytes_per_line);
 #else
@@ -327,9 +327,19 @@ void CSoundRender_Core::set_geometry_som(IReader* I)
     {
         SOM_poly P;
         geom->r(&P, sizeof(P));
-        CL.add_face_packed_D(P.v1, P.v2, P.v3, *(size_t*)&P.occ, 0.01f);
+#if XR_BIG_ENDIAN
+        P.v1.x = xr_lef32(P.v1.x); P.v1.y = xr_lef32(P.v1.y); P.v1.z = xr_lef32(P.v1.z);
+        P.v2.x = xr_lef32(P.v2.x); P.v2.y = xr_lef32(P.v2.y); P.v2.z = xr_lef32(P.v2.z);
+        P.v3.x = xr_lef32(P.v3.x); P.v3.y = xr_lef32(P.v3.y); P.v3.z = xr_lef32(P.v3.z);
+        P.b2sided = xr_le32(P.b2sided);
+        P.occ = xr_lef32(P.occ);
+#endif
+        u32 occ_bits = 0;
+        static_assert(sizeof(occ_bits) == sizeof(P.occ));
+        memcpy(&occ_bits, &P.occ, sizeof(occ_bits));
+        CL.add_face_packed_D(P.v1, P.v2, P.v3, (size_t)occ_bits, 0.01f);
         if (P.b2sided)
-            CL.add_face_packed_D(P.v3, P.v2, P.v1, *(size_t*)&P.occ, 0.01f);
+            CL.add_face_packed_D(P.v3, P.v2, P.v1, (size_t)occ_bits, 0.01f);
     }
     geom_SOM = xr_new<CDB::MODEL>();
     geom_SOM->build(CL.getV(), CL.getVS(), CL.getT(), CL.getTS());
@@ -371,9 +381,31 @@ void CSoundRender_Core::set_geometry_env(IReader* I)
 
     hdrCFORM H;
     geom->r(&H, sizeof(hdrCFORM));
+#if XR_BIG_ENDIAN
+    H.version   = xr_le32(H.version);
+    H.vertcount = xr_le32(H.vertcount);
+    H.facecount = xr_le32(H.facecount);
+    H.aabb.min.x = xr_lef32(H.aabb.min.x); H.aabb.min.y = xr_lef32(H.aabb.min.y); H.aabb.min.z = xr_lef32(H.aabb.min.z);
+    H.aabb.max.x = xr_lef32(H.aabb.max.x); H.aabb.max.y = xr_lef32(H.aabb.max.y); H.aabb.max.z = xr_lef32(H.aabb.max.z);
+#endif
     R_ASSERT(H.version == CFORM_CURRENT_VERSION);
     Fvector* verts = (Fvector*)geom->pointer();
     CDB::TRI* tris = (CDB::TRI*)(verts + H.vertcount);
+#if XR_BIG_ENDIAN
+    for (u32 vi = 0; vi < H.vertcount; ++vi)
+    {
+        verts[vi].x = xr_lef32(verts[vi].x);
+        verts[vi].y = xr_lef32(verts[vi].y);
+        verts[vi].z = xr_lef32(verts[vi].z);
+    }
+    for (u32 ti = 0; ti < H.facecount; ++ti)
+    {
+        tris[ti].verts[0] = xr_le32(tris[ti].verts[0]);
+        tris[ti].verts[1] = xr_le32(tris[ti].verts[1]);
+        tris[ti].verts[2] = xr_le32(tris[ti].verts[2]);
+        tris[ti].dummy = xr_le32(tris[ti].dummy);
+    }
+#endif
 
     geom_ENV = xr_new<CDB::MODEL>();
     geom_ENV->build(verts, H.vertcount, tris, H.facecount);

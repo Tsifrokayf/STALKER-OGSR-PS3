@@ -22,10 +22,17 @@ public:
         u32 dummy; // 4b
         struct
         {
+#if XR_BIG_ENDIAN
+            u32 sector : 16; //
+            u32 suppress_wm : 1; //
+            u32 suppress_shadows : 1; //
+            u32 material : 14; //
+#else
             u32 material : 14; //
             u32 suppress_shadows : 1; //
             u32 suppress_wm : 1; //
             u32 sector : 16; //
+#endif
         };
     };
 
@@ -123,10 +130,17 @@ struct XRCDB_API alignas(16) RESULT
         u32 dummy; // 4b
         struct
         {
+#if XR_BIG_ENDIAN
+            u32 sector : 16; //
+            u32 suppress_wm : 1; //
+            u32 suppress_shadows : 1; //
+            u32 material : 14; //
+#else
             u32 material : 14; //
             u32 suppress_shadows : 1; //
             u32 suppress_wm : 1; //
             u32 sector : 16; //
+#endif
         };
     };
     int id;

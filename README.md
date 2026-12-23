@@ -1,15 +1,16 @@
-<h1 align="center">S.T.A.L.K.E.R. OGSR — PlayStation Vita Edition</h1>
+<h1 align="center">S.T.A.L.K.E.R. OGSR — PlayStation 3 Edition</h1>
 
 <p align="center">
-  <b>Нативный порт движка OGSR на PlayStation Vita (ARMv7 Cortex-A9 + vitaGL)</b><br>
-  Подробная инструкция по установке VPK, управлению и «картофельным» настройкам графики — в <a href="README_VITA.md"><b>README_VITA.md</b></a>
+  <b>Нативный порт движка OGSR на PlayStation 3 (Cell PPU 64-bit Big-Endian + RSX Hardware Shaders)</b><br>
+  Подробная инструкция по установке PKG, управлению DualShock 3 и сборке — в <a href="README_PS3.md"><b>README_PS3.md</b></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-PS%20Vita%20ARMv7-003791?style=flat-square" alt="PS Vita ARMv7">
-  <img src="https://img.shields.io/badge/Renderer-vitaGL%20Forward-1E88E5?style=flat-square" alt="vitaGL">
+  <img src="https://img.shields.io/badge/Platform-PlayStation%203%20Cell%20PPU-003791?style=flat-square" alt="PS3 Cell PPU">
+  <img src="https://img.shields.io/badge/Renderer-RSX%20720p%20Hardware%20Shaders-1E88E5?style=flat-square" alt="RSX">
+  <img src="https://img.shields.io/badge/SDK-PSL1GHT-2E7D32?style=flat-square" alt="PSL1GHT">
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++20">
-  <img src="https://img.shields.io/badge/status-Stage%201%20Alpha-orange?style=flat-square" alt="Stage 1 Alpha">
+  <img src="https://img.shields.io/badge/status-Alpha%201%20(3D%20Verified)-brightgreen?style=flat-square" alt="Alpha 1">
 </p>
 
 <p align="center">
@@ -17,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="README_VITA.md"><b>PS Vita (инструкция)</b></a> · <a href="#русский"><b>О движке (RU)</b></a> · <a href="#english"><b>About Engine (EN)</b></a>
+  <a href="README_PS3.md"><b>PlayStation 3 (инструкция и PKG)</b></a> · <a href="#русский"><b>О движке (RU)</b></a> · <a href="#english"><b>About Engine (EN)</b></a>
 </p>
 
 ---
@@ -100,7 +101,7 @@ docs/               документация по сборке
 
 ### Автор порта
 
-**Tsifrokayf** — мультиплатформенный порт (Android, macOS Apple Silicon, iOS/iPadOS, Linux, Switch), мобильный лаунчер и менеджер сборок/модов, апскейлеры (FSR/DLSS/XeSS/OptiScaler/Magpie/Qualcomm) + FrameGen, автонастройка графики и исправления. Подробности: [README_MULTIPLATFORM.md](README_MULTIPLATFORM.md).
+**Tsifrokayf** — нативный порт на **PlayStation 3** (Cell PPU 64-bit Big-Endian, рендер `xrRenderRSX` на аппаратных шейдерах RSX, объединённый GDDR3-пул памяти, zero-syscall примитивы синхронизации LV2, DualShock 3, сборка PKG), а также порты на PS Vita, Android, macOS Apple Silicon, iOS/iPadOS, Linux и Nintendo Switch. Подробности по PS3: [README_PS3.md](README_PS3.md).
 
 ### Благодарности
 

@@ -24,7 +24,12 @@
 #undef _B
 
 // No gettid() in newlib. Only used as a per-thread key/label, so the pthread handle serves.
+#if defined(__PS3__)
+inline pid_t gettid() { return (pid_t)(uintptr_t)pthread_self().p; }
+extern "C" void quick_exit(int status);
+#else
 inline pid_t gettid() { return (pid_t)(uintptr_t)pthread_self(); }
+#endif
 
 // No pthread_{set,get}name_np: thread names are diagnostics (logs, profiler), nothing depends on them.
 inline int pthread_setname_np(pthread_t, const char*) { return 0; }

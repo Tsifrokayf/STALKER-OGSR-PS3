@@ -76,8 +76,17 @@ class NodePositionSOC
 {
     u8 data[3 + sizeof(u16)];
 
-    ICF void xz(u32 value) { CopyMemory(data, &value, 3); }
-    ICF void y(u16 value) { CopyMemory(data + 3, &value, sizeof(u16)); }
+    ICF void xz(u32 value)
+    {
+        data[0] = (u8)(value & 0xFF);
+        data[1] = (u8)((value >> 8) & 0xFF);
+        data[2] = (u8)((value >> 16) & 0xFF);
+    }
+    ICF void y(u16 value)
+    {
+        data[3] = (u8)(value & 0xFF);
+        data[4] = (u8)((value >> 8) & 0xFF);
+    }
 
 public:
     // xz-coordinates are packed into 3 bytes
@@ -86,7 +95,14 @@ public:
     static constexpr u32 MAX_Y = (1 << 16) - 1;
 
     [[nodiscard]]
-    ICF u32 xz() const { return ((*((u32*)data)) & MAX_XZ); }
+    ICF u32 xz() const
+    {
+#if XR_BIG_ENDIAN
+        return u32(data[0]) | (u32(data[1]) << 8) | (u32(data[2]) << 16);
+#else
+        return ((*((u32*)data)) & MAX_XZ);
+#endif
+    }
 
     [[nodiscard]]
     ICF u32 x(u32 row) const { return (xz() / row); }
@@ -95,7 +111,14 @@ public:
     ICF u32 z(u32 row) const { return (xz() % row); }
 
     [[nodiscard]]
-    ICF u16 y() const { return (*((u16*)(data + 3))); }
+    ICF u16 y() const
+    {
+#if XR_BIG_ENDIAN
+        return u16(u16(data[3]) | (u16(data[4]) << 8));
+#else
+        return (*((u16*)(data + 3)));
+#endif
+    }
 
     friend class CLevelGraph;
 };
@@ -148,10 +171,17 @@ static_assert(sizeof(NodePositionExtended) == 6);
 
 struct NodeCover
 {
+#if XR_BIG_ENDIAN
+    u16 cover1 : 4;
+    u16 cover0 : 4;
+    u16 cover3 : 4;
+    u16 cover2 : 4;
+#else
     u16 cover0 : 4;
     u16 cover1 : 4;
     u16 cover2 : 4;
     u16 cover3 : 4;
+#endif
 
     ICF u16 cover(u8 index) const
     {
@@ -187,10 +217,10 @@ public:
     {
         switch (index)
         {
-        case 0: return ((*(u32*)data) & LINK_MASK);
-        case 1: return (((*(u32*)(data + 2)) >> 7) & LINK_MASK);
-        case 2: return (((*(u32*)(data + 5)) >> 6) & LINK_MASK);
-        case 3: return (((*(u32*)(data + 8)) >> 5) & LINK_MASK);
+        case 0: return (xr_read_le32(data) & LINK_MASK);
+        case 1: return ((xr_read_le32(data + 2) >> 7) & LINK_MASK);
+        case 2: return ((xr_read_le32(data + 5) >> 6) & LINK_MASK);
+        case 3: return ((xr_read_le32(data + 8) >> 5) & LINK_MASK);
         default: NODEFAULT;
         }
         return 0;
@@ -250,10 +280,10 @@ public:
     {
         switch (index)
         {
-        case 0: return ((*(u32*)data) & LINK_MASK);
-        case 1: return (((*(u32*)(data + 2)) >> 7) & LINK_MASK);
-        case 2: return (((*(u32*)(data + 5)) >> 6) & LINK_MASK);
-        case 3: return (((*(u32*)(data + 8)) >> 5) & LINK_MASK);
+        case 0: return (xr_read_le32(data) & LINK_MASK);
+        case 1: return ((xr_read_le32(data + 2) >> 7) & LINK_MASK);
+        case 2: return ((xr_read_le32(data + 5) >> 6) & LINK_MASK);
+        case 3: return ((xr_read_le32(data + 8) >> 5) & LINK_MASK);
         default: NODEFAULT;
         }
         return 0;
@@ -427,7 +457,7 @@ public:
         link(3, old.link(3));
         high = old.cover;
         low = old.cover;
-        plane = old.plane;
+        plane = xr_le16(old.plane);
         p = old.p;
         return *this;
     }
@@ -440,7 +470,7 @@ public:
         link(3, old.link(3));
         high = old.high;
         low = old.low;
-        plane = old.plane;
+        plane = xr_le16(old.plane);
         p = old.p;
         return *this;
     }
@@ -463,29 +493,29 @@ public:
         {
         case 0:
         {
-            value |= (*(u32*)data) & ~LINK_MASK_0;
-            CopyMemory(data, &value, sizeof(u32));
+            value |= xr_read_le32(data) & ~LINK_MASK_0;
+            xr_write_le32(data, value);
             break;
         }
         case 1:
         {
             value <<= 2;
-            value |= (*(u32*)(data + 3)) & ~LINK_MASK_1;
-            CopyMemory(data + 3, &value, sizeof(u32));
+            value |= xr_read_le32(data + 3) & ~LINK_MASK_1;
+            xr_write_le32(data + 3, value);
             break;
         }
         case 2:
         {
             value <<= 4;
-            value |= (*(u32*)(data + 6)) & ~LINK_MASK_2;
-            CopyMemory(data + 6, &value, sizeof(u32));
+            value |= xr_read_le32(data + 6) & ~LINK_MASK_2;
+            xr_write_le32(data + 6, value);
             break;
         }
         case 3:
         {
             value <<= 6;
-            value |= (*(u32*)(data + 9)) & ~LINK_MASK_3;
-            CopyMemory(data + 9, &value, sizeof(u32));
+            value |= xr_read_le32(data + 9) & ~LINK_MASK_3;
+            xr_write_le32(data + 9, value);
             break;
         }
         }
@@ -502,10 +532,10 @@ public:
     {
         switch (index)
         {
-        case 0: return ((*(u32*)data) & LINK_MASK_0);
-        case 1: return (((*(u32*)(data + 3)) >> 2) & LINK_MASK_0);
-        case 2: return (((*(u32*)(data + 6)) >> 4) & LINK_MASK_0);
-        case 3: return (((*(u32*)(data + 9)) >> 6) & LINK_MASK_0);
+        case 0: return (xr_read_le32(data) & LINK_MASK_0);
+        case 1: return ((xr_read_le32(data + 3) >> 2) & LINK_MASK_0);
+        case 2: return ((xr_read_le32(data + 6) >> 4) & LINK_MASK_0);
+        case 3: return ((xr_read_le32(data + 9) >> 6) & LINK_MASK_0);
         default: NODEFAULT;
         }
         return 0;

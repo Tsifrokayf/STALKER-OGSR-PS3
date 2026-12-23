@@ -2,7 +2,7 @@
 #include "resource.h"
 #ifdef _MSC_VER
 #include <winternl.h> // unused in this file (grepped) -- dead include
-#elif !defined(__SWITCH__) && !defined(__vita__)
+#elif !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__)
 #include <SDL2/SDL.h> // the render window (Linux / Android / macOS / iOS)
 #endif
 
@@ -33,6 +33,8 @@ static void LogOsVersion()
 static void LogOsVersion() { Msg("--OS Version: [Horizon OS (Nintendo Switch homebrew)]"); }
 #elif defined(__vita__)
 static void LogOsVersion() { Msg("--OS Version: [PlayStation Vita OS (vitaSDK + vitaGL, port by Tsifrokayf)]"); }
+#elif defined(__PS3__)
+static void LogOsVersion() { Msg("--OS Version: [PlayStation 3 CellOS LV2 (PSL1GHT + RSX, port by Tsifrokayf)]"); }
 #else
 #include <sys/utsname.h>
 static void LogOsVersion()
@@ -118,8 +120,8 @@ void CRenderDevice::Initialize()
 
         TracySetProgramName("OGSR Engine");
     }
-#elif defined(__SWITCH__) || defined(__vita__)
-    // Horizon / PS Vita: no SDL window object -- swapchain / vitaGL owns the native framebuffer directly.
+#elif defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
+    // Horizon / PS Vita / PS3: no SDL window object -- swapchain / vitaGL / RSX owns the native framebuffer directly.
 #else
     // Linux / Android: an SDL window; HWND is SDL_Window* (vk_core.cpp creates the surface with SDL_Vulkan_CreateSurface,
     // xr_input_sdl.cpp pumps its events). The renderer sets the real size/mode later (vk_apply_window_mode_sdl).

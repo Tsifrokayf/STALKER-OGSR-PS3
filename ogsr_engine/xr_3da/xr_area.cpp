@@ -199,10 +199,11 @@ static void __stdcall build_callback(Fvector* V, const size_t Vcnt, CDB::TRI* T,
 // Default ON since 16-07: verified on Pripyat (61M tris) — load 0.5s vs 2.4s,
 // resident 1.3GB vs 3.7GB, zero rebuilds/mismatches; first visit bakes the cache.
 int psCDB_Tiles = 1;
-int psCDB_TileBudget = 512; // MB of resident tile trees before LRU eviction
-#ifdef __vita__
-int psCDB_TileRadius = 64;  // PS Vita: tight 64m streaming bubble to keep RAM flat
+#if defined(__vita__) || defined(__PS3__)
+int psCDB_TileBudget = 6;   // PS Vita / PS3: 6 MB resident CDB tile budget (LRU-evicts distant tiles)
+int psCDB_TileRadius = 64;  // PS Vita / PS3: tight 64m streaming bubble to keep RAM flat
 #else
+int psCDB_TileBudget = 512; // MB of resident tile trees before LRU eviction
 int psCDB_TileRadius = 300; // m: prefetch/pin bubble around the camera
 #endif
 
@@ -220,15 +221,40 @@ void CObjectSpace::PreloadStatic(const Fvector* focus)
         G->preload_all(focus);
 }
 
+#ifdef __PS3__
+#include <malloc.h>
+extern "C" void xr_ps3_get_mem_info(uint64_t*, uint64_t*, uint64_t*);
+#endif
+
 void CObjectSpace::Load()
 {
     CTimer t_read;
     t_read.Start();
+#ifdef __PS3__
+    {
+        uint64_t totR = 0, freeR = 0, freeV = 0;
+        xr_ps3_get_mem_info(&totR, &freeR, &freeV);
+        const struct mallinfo mi = mallinfo();
+        string_path dbgPath{};
+        const bool ex = FS.exist(dbgPath, fsgame::level, fsgame::level_files::level_cform) != nullptr;
+        fprintf(stderr, "[ogsr/ps3] CObjectSpace::Load: exist=%d path='%s' lv2Free=%uM/%uM mall(arena=%uM used=%uM free=%uM) freeVRAM=%uM\n",
+                (int)ex, dbgPath, (unsigned)(freeR >> 20), (unsigned)(totR >> 20),
+                (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20), (unsigned)(freeV >> 20));
+        fflush(stderr);
+    }
+#endif
     IReader* F = FS.r_open(fsgame::level, fsgame::level_files::level_cform);
     R_ASSERT(F);
 
     hdrCFORM H;
     F->r(&H, sizeof(hdrCFORM));
+#if XR_BIG_ENDIAN
+    H.version = xr_le32(H.version);
+    H.vertcount = xr_le32(H.vertcount);
+    H.facecount = xr_le32(H.facecount);
+    H.aabb.min.x = xr_lef32(H.aabb.min.x); H.aabb.min.y = xr_lef32(H.aabb.min.y); H.aabb.min.z = xr_lef32(H.aabb.min.z);
+    H.aabb.max.x = xr_lef32(H.aabb.max.x); H.aabb.max.y = xr_lef32(H.aabb.max.y); H.aabb.max.z = xr_lef32(H.aabb.max.z);
+#endif
 
     Fvector* verts = (Fvector*)F->pointer();
     CDB::TRI* tris = (CDB::TRI*)(verts + H.vertcount);
@@ -268,6 +294,28 @@ void CObjectSpace::Load()
     CTimer t_total;
     t_total.Start();
 
+    // Helper to convert raw LE level.cform verts/tris to native host endianness on cache miss (PS3 BE)
+    bool cformSwapped = false;
+    auto ensureCformHostEndian = [&]() {
+#if XR_BIG_ENDIAN
+        if (cformSwapped) return;
+        cformSwapped = true;
+        for (u32 i = 0; i < H.vertcount; ++i)
+        {
+            verts[i].x = xr_lef32(verts[i].x);
+            verts[i].y = xr_lef32(verts[i].y);
+            verts[i].z = xr_lef32(verts[i].z);
+        }
+        for (u32 i = 0; i < H.facecount; ++i)
+        {
+            tris[i].verts[0] = xr_le32(tris[i].verts[0]);
+            tris[i].verts[1] = xr_le32(tris[i].verts[1]);
+            tris[i].verts[2] = xr_le32(tris[i].verts[2]);
+            tris[i].dummy = xr_le32(tris[i].dummy);
+        }
+#endif
+    };
+
     // Tiled mode first (own cache file — both caches can coexist while A/B-ing)
     if (psCDB_Tiles)
     {
@@ -279,10 +327,14 @@ void CObjectSpace::Load()
         if (Static.cache_load_tiled(tiledFile, cacheKey))
             Msg("[CDB tiles] HIT '%s' — load %u ms (tile trees lazy) | read %u ms | %u verts, %u tris | resident CDB RAM ~%.1f MB",
                 tiledName, t_total.GetElapsed_ms(), readMs, H.vertcount, H.facecount, Static.memory() / (1024.f * 1024.f));
-        else if (Static.build_tiled(verts, H.vertcount, tris, H.facecount, H.aabb, build_callback, nullptr, tiledFile, cacheKey))
-            Msg("[CDB tiles] MISS — baked '%s' in %u ms | read %u ms | %u verts, %u tris", tiledName, t_total.GetElapsed_ms(), readMs, H.vertcount, H.facecount);
         else
-            Msg("![CDB tiles] tiled path failed — falling back to monolith");
+        {
+            ensureCformHostEndian();
+            if (Static.build_tiled(verts, H.vertcount, tris, H.facecount, H.aabb, build_callback, nullptr, tiledFile, cacheKey))
+                Msg("[CDB tiles] MISS — baked '%s' in %u ms | read %u ms | %u verts, %u tris", tiledName, t_total.GetElapsed_ms(), readMs, H.vertcount, H.facecount);
+            else
+                Msg("![CDB tiles] tiled path failed — falling back to monolith");
+        }
     }
 
     if (!Static.tiled())
@@ -294,6 +346,7 @@ void CObjectSpace::Load()
         }
         else
         {
+            ensureCformHostEndian();
             Static.build(verts, H.vertcount, tris, H.facecount, build_callback);
             const u32 buildMs = t_total.GetElapsed_ms();
 

@@ -249,6 +249,9 @@ static void set_thread_name(HANDLE ThreadHandle, const char* threadName)
     }
     XR_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {}
+#elif defined(__PS3__)
+    (void)ThreadHandle;
+    (void)threadName;
 #else
     // ⭐SetThreadDescription's real POSIX counterpart: glibc's
     // pthread_setname_np targets ANY thread of the calling process (not

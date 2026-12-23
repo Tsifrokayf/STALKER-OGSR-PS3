@@ -8,6 +8,7 @@ class ENGINE_API CGameFont
 {
     friend struct vkFontRender_Real; // Vulkan renderer in Layers/xrRenderVulkan
     friend struct vitaFontRender;    // PS Vita vitaGL renderer in Layers/xrRenderVitaGL
+    friend struct rsxFontRender;     // PS3 RSX renderer in Layers/xrRenderRSX
 
 public:
     enum EAligment

@@ -90,6 +90,12 @@ BOOL CLevel::Load_GameSpecific_After()
             if (OBJ->elapsed() < sizeof(Fmatrix))
                 continue;
             OBJ->r(&transform, sizeof(Fmatrix));
+#if XR_BIG_ENDIAN
+            {
+                float* m = reinterpret_cast<float*>(&transform);
+                for (int mi = 0; mi < 16; ++mi) m[mi] = xr_lef32(m[mi]);
+            }
+#endif
             transform.c.y += 0.01f;
 
             pStaticParticles = CParticlesObject::Create(ref_name, FALSE, false);

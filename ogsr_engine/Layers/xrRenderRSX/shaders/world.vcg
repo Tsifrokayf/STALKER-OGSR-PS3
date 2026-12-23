@@ -1,0 +1,44 @@
+// PlayStation 3 RSX 3D World / Model / Terrain / Sky Vertex Program
+// Author: Tsifrokayf | Thanks: babasha, lesad710, OGSR Engine Team
+
+void main(
+    float3 pos : POSITION,
+    float2 uv0 : TEXCOORD0,
+    float2 uv1 : TEXCOORD1,
+    float4 col : COLOR0,
+    uniform float4 uMvp0,
+    uniform float4 uMvp1,
+    uniform float4 uMvp2,
+    uniform float4 uMvp3,
+    uniform float4 uFogParams,
+    uniform float4 uFogColor,
+    uniform float4 uTexMode,
+    out float4 oPos : POSITION,
+    out float4 oUv0 : TEXCOORD0,
+    out float4 oUv1 : TEXCOORD1,
+    out float4 oFog : TEXCOORD2,
+    out float4 oCol : COLOR0
+)
+{
+    float4 p = float4(pos, 1.0);
+    float4 clip;
+    clip.x = dot(p, uMvp0);
+    clip.y = dot(p, uMvp1);
+    clip.z = dot(p, uMvp2);
+    clip.w = dot(p, uMvp3);
+
+    // Convert X-Ray D3D depth [0, w] to RSX clip depth [-w, +w] when uFogParams.w > 0.5
+    clip.z = lerp(clip.z, clip.z * 2.0 - clip.w, uFogParams.w);
+    oPos = clip;
+
+    // Linear atmospheric fog factor in [0, 1]
+    float fogF = saturate((clip.w - uFogParams.x) * uFogParams.y) * uFogParams.z;
+
+    // Select lightmap UV1 or tiled terrain detail UV0 * detailScale
+    float2 effUv1 = lerp(uv1, uv0 * uTexMode.z, uTexMode.y);
+
+    oUv0 = float4(uv0.x, uv0.y, uTexMode.x, uTexMode.y);
+    oUv1 = float4(effUv1.x, effUv1.y, uTexMode.w, fogF);
+    oFog = float4(uFogColor.x, uFogColor.y, uFogColor.z, 0.0);
+    oCol = float4(col.rgb * uFogColor.w, col.a);
+}

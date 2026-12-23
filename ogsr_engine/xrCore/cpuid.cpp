@@ -53,6 +53,13 @@ _processor_info::_processor_info()
     model = 0xc09;
     stepping = 0;
     clearFeatures();
+#elif defined(__PS3__)
+    strcpy_s(vendor, sizeof(vendor), "IBM/Sony/Toshiba");
+    strcpy_s(brand, sizeof(brand), "Cell Broadband Engine PPE (PS3)");
+    family = 64;
+    model = 0x70;
+    stepping = 0;
+    clearFeatures();
 #elif defined(__APPLE__)
     strcpy_s(vendor, sizeof(vendor), "Apple");
     strcpy_s(brand, sizeof(brand), "Apple Silicon");
@@ -173,12 +180,11 @@ _processor_info::_processor_info()
     threadCount = (unsigned int)sysconf(_SC_NPROCESSORS_ONLN);
     coresCount = threadCount;
 #ifdef __vita__
-    strcpy_s(vendor, sizeof(vendor), "ARM");
-    strcpy_s(brand, sizeof(brand), "ARM Cortex-A9 (PS Vita)");
-    family = 7; // ARMv7-A
-    model = 0xc09;
-    stepping = 0;
-    clearFeatures();
+    coresCount = 3;
+    threadCount = 3;
+#elif defined(__PS3__)
+    coresCount = 1;
+    threadCount = 2;
 #elif defined(__APPLE__)
     {
         int phys = 0;
@@ -186,9 +192,6 @@ _processor_info::_processor_info()
         if (sysctlbyname("hw.physicalcpu", &phys, &psz, nullptr, 0) == 0 && phys > 0)
             coresCount = (unsigned int)phys;
     }
-#elif defined(__vita__)
-    coresCount = 3;
-    threadCount = 3;
 #else
     if (FILE* f = fopen("/proc/cpuinfo", "r"))
     {

@@ -13,8 +13,8 @@
 #include <chrono>
 
 static LogCallback LogCB = nullptr;
-#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__)
-void (*g_xr_nx_log_tap)(const char* line) = nullptr; // Android/Vita: log tap
+#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__) || defined(__PS3__)
+void (*g_xr_nx_log_tap)(const char* line) = nullptr; // Android/Vita/PS3: log tap
 #endif
 #ifdef __SWITCH__
 void (*g_xr_nx_stderr_flush)() = nullptr;
@@ -170,7 +170,7 @@ static void AddOne(std::string& split, bool first_line)
 
     if (LogCB)
     { LoadProf::Scope _lp("log.cb"); LogCB(split.c_str()); } //Вывод в логкаллбек
-#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__) || defined(__PS3__)
     if (g_xr_nx_log_tap)
     { LoadProf::Scope _lp("log.tap"); g_xr_nx_log_tap(split.c_str()); }
 #endif

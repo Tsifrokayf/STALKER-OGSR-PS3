@@ -18,6 +18,17 @@ CLevelGraph::CLevelGraph(LPCSTR fName)
 
     // m_header & data
     m_header = (CHeader*)m_reader->pointer();
+#if XR_BIG_ENDIAN
+    {
+        hdrNODES* h = reinterpret_cast<hdrNODES*>(m_header);
+        h->version = xr_le32(h->version);
+        h->count = xr_le32(h->count);
+        h->size = xr_lef32(h->size);
+        h->size_y = xr_lef32(h->size_y);
+        h->aabb.min.x = xr_lef32(h->aabb.min.x); h->aabb.min.y = xr_lef32(h->aabb.min.y); h->aabb.min.z = xr_lef32(h->aabb.min.z);
+        h->aabb.max.x = xr_lef32(h->aabb.max.x); h->aabb.max.y = xr_lef32(h->aabb.max.y); h->aabb.max.z = xr_lef32(h->aabb.max.z);
+    }
+#endif
     ASSERT_XRAI_VERSION_MATCH(header().version(), "Level graph");
     m_reader->advance(sizeof(CHeader));
     m_nodes = xr_new<CVertexStorage>(m_reader, header().vertex_count(), static_cast<xrAI_Versions>(header().version()));

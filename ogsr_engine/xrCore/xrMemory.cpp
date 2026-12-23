@@ -6,8 +6,8 @@
 #endif
 #include "xrsharedmem.h"
 
-// Horizon / Vita: mimalloc's OS layer needs mmap, which newlib does not have.
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SWITCH__) && !defined(__vita__)
+// Horizon / Vita / PS3: mimalloc's OS layer needs mmap, which newlib does not have.
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__)
 #define USE_MIMALLOC
 #endif
 
@@ -115,14 +115,48 @@ void xrMemory::mem_compact()
         g_pSharedMemoryContainer->clean();
 }
 
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
 #include <malloc.h>
 #include <new>
+
+#ifdef __PS3__
+extern "C" int   xr_ps3_is_vram_ptr(const void* p);
+extern "C" void* xr_ps3_vram_alloc(size_t sz);
+extern "C" void* xr_ps3_vram_alloc_emergency(size_t sz);
+extern "C" void  xr_ps3_vram_free(void* p);
+extern "C" void* xr_ps3_vram_realloc(void* p, size_t new_sz);
+
+static inline void* ps3_unified_alloc(size_t n)
+{
+    // Route >= 4 KB allocations directly to RSX GDDR3 VRAM (while VRAM has >= 8 MB
+    // reserve and spill is not paused for level.geom/DDS reads) so animation tracks,
+    // CDB tiles, Lua tables & large buffers leave ~30+ MB free XDR RAM.
+    if (n >= (4u << 10))
+    {
+        if (void* vp = xr_ps3_vram_alloc(n))
+            return vp;
+    }
+    if (void* p = malloc(n))
+        return p;
+    // XDR heap full -> emergency spill cleanly into RSX GDDR3 VRAM down to 1 MB reserve!
+    return xr_ps3_vram_alloc_emergency(n);
+}
+
+static inline void ps3_unified_free(void* p) noexcept
+{
+    if (!p)
+        return;
+    if (xr_ps3_is_vram_ptr(p))
+        xr_ps3_vram_free(p);
+    else
+        free(p);
+}
+#endif
 
 static void VitaLogAllocFail(const char* kind, size_t sz, void* caller)
 {
     const struct mallinfo mi = mallinfo();
-    fprintf(stderr, "[ogsr/vita] %s FAILED sz=%u (%.2f MB) arena=%uM used=%uM free=%uM top=%uK chunks=%d lr=%p\n",
+    fprintf(stderr, "[ogsr/console] %s FAILED sz=%u (%.2f MB) arena=%uM used=%uM free=%uM top=%uK chunks=%d lr=%p\n",
             kind, (unsigned)sz, double(sz) / (1024.0 * 1024.0),
             (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), (unsigned)(mi.fordblks >> 20),
             (unsigned)(mi.keepcost >> 10), mi.ordblks, caller);
@@ -134,7 +168,11 @@ void* operator new(size_t sz)
     const size_t n = sz ? sz : 1;
     for (;;)
     {
+#ifdef __PS3__
+        if (void* p = ps3_unified_alloc(n))
+#else
         if (void* p = malloc(n))
+#endif
             return p;
         VitaLogAllocFail("operator new", n, __builtin_return_address(0));
         if (auto h = std::get_new_handler())
@@ -149,7 +187,11 @@ void* operator new[](size_t sz)
     const size_t n = sz ? sz : 1;
     for (;;)
     {
+#ifdef __PS3__
+        if (void* p = ps3_unified_alloc(n))
+#else
         if (void* p = malloc(n))
+#endif
             return p;
         VitaLogAllocFail("operator new[]", n, __builtin_return_address(0));
         if (auto h = std::get_new_handler())
@@ -161,28 +203,47 @@ void* operator new[](size_t sz)
 
 void* operator new(size_t sz, const std::nothrow_t&) noexcept
 {
+#ifdef __PS3__
+    void* p = ps3_unified_alloc(sz ? sz : 1);
+#else
     void* p = malloc(sz ? sz : 1);
+#endif
     if (!p) VitaLogAllocFail("operator new(nothrow)", sz, __builtin_return_address(0));
     return p;
 }
 
 void* operator new[](size_t sz, const std::nothrow_t&) noexcept
 {
+#ifdef __PS3__
+    void* p = ps3_unified_alloc(sz ? sz : 1);
+#else
     void* p = malloc(sz ? sz : 1);
+#endif
     if (!p) VitaLogAllocFail("operator new[](nothrow)", sz, __builtin_return_address(0));
     return p;
 }
 
+#ifdef __PS3__
+void operator delete(void* p) noexcept { ps3_unified_free(p); }
+void operator delete[](void* p) noexcept { ps3_unified_free(p); }
+void operator delete(void* p, size_t) noexcept { ps3_unified_free(p); }
+void operator delete[](void* p, size_t) noexcept { ps3_unified_free(p); }
+#else
 void operator delete(void* p) noexcept { free(p); }
 void operator delete[](void* p) noexcept { free(p); }
 void operator delete(void* p, size_t) noexcept { free(p); }
 void operator delete[](void* p, size_t) noexcept { free(p); }
 #endif
+#endif
 
 void* xrMemory::mem_alloc(size_t size)
 {
+#ifdef __PS3__
+    void* ptr = ps3_unified_alloc(size ? size : 1);
+#else
     void* ptr = malloc(size);
-#ifdef __vita__
+#endif
+#if defined(__vita__) || defined(__PS3__)
     if (!ptr && size > 0)
         VitaLogAllocFail("xrMemory::mem_alloc", size, __builtin_return_address(0));
 #endif
@@ -191,14 +252,47 @@ void* xrMemory::mem_alloc(size_t size)
 
 void xrMemory::mem_free(void* P)
 {
+#ifdef __PS3__
+    ps3_unified_free(P);
+#else
     free(P);
+#endif
 }
 
 void* xrMemory::mem_realloc(void* P, size_t size)
 {
+#ifdef __PS3__
+    if (!P)
+        return mem_alloc(size);
+    if (size == 0)
+    {
+        mem_free(P);
+        return nullptr;
+    }
+    if (xr_ps3_is_vram_ptr(P))
+        return xr_ps3_vram_realloc(P, size);
+    void* ptr = realloc(P, size);
+    if (!ptr)
+    {
+        const size_t oldSz = malloc_usable_size(P);
+        ptr = xr_ps3_vram_alloc_emergency(size);
+        if (ptr)
+        {
+            if (oldSz > 0)
+                memcpy(ptr, P, oldSz < size ? oldSz : size);
+            free(P);
+        }
+        else
+        {
+            VitaLogAllocFail("xrMemory::mem_realloc", size, __builtin_return_address(0));
+        }
+    }
+    return ptr;
+#else
     void* ptr = realloc(P, size);
 
     return ptr;
+#endif
 }
 
 u32 xrMemory::mem_usage(u32* pBlocksUsed, u32* pBlocksFree) { return u32(mem_usage_impl(pBlocksUsed, pBlocksFree)); }
@@ -261,7 +355,7 @@ static u64 ReadStatusField(const char* buf, const char* key)
 
 static void FillProcessMemInfo(SProcessMemInfo& minfo)
 {
-#if defined(__APPLE__) || defined(__vita__)
+#if defined(__APPLE__) || defined(__vita__) || defined(__PS3__)
     MEMORYSTATUSEX mem{};
     mem.dwLength = sizeof(mem);
     if (GlobalMemoryStatusEx(&mem))

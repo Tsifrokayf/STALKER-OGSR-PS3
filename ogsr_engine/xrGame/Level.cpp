@@ -1053,7 +1053,11 @@ void CLevel::script_gc() const
     }
     case gc_timeout: {
         // чистит столько раз пока не вышел timeout. это типо лучше, НО иногда бывает что какой то шаг очистки может занять сильно больше времени
+#if defined(__PS3__)
+        luaJIT_gcstep_capped(ai().script_engine().lua(), 16, psLUA_GCTIMEOUT);
+#else
         lua_gc(ai().script_engine().lua(), LUA_GCTIMEOUT, psLUA_GCTIMEOUT);
+#endif
 
         lua_gc(ai().script_engine().lua(), LUA_GCSTOP, 0);
         break;

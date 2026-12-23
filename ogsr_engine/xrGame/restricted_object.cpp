@@ -275,8 +275,8 @@ IC void CRestrictedObject::add_object_restriction(ALife::_OBJECT_ID id, const Re
 {
     NET_Packet net_packet;
     object().u_EventGen(net_packet, GE_ADD_RESTRICTION, object().ID());
-    net_packet.w(&id, sizeof(id));
-    net_packet.w(&restrictor_type, sizeof(restrictor_type));
+    net_packet.w_u16(id);
+    net_packet.w_u32(static_cast<u32>(restrictor_type));
     Level().Send(net_packet, net_flags(TRUE, TRUE));
 }
 
@@ -284,8 +284,8 @@ IC void CRestrictedObject::remove_object_restriction(ALife::_OBJECT_ID id, const
 {
     NET_Packet net_packet;
     object().u_EventGen(net_packet, GE_REMOVE_RESTRICTION, object().ID());
-    net_packet.w(&id, sizeof(id));
-    net_packet.w(&restrictor_type, sizeof(restrictor_type));
+    net_packet.w_u16(id);
+    net_packet.w_u32(static_cast<u32>(restrictor_type));
     Level().Send(net_packet, net_flags(TRUE, TRUE));
 }
 
@@ -425,7 +425,7 @@ void CRestrictedObject::remove_all_restrictions(const RestrictionSpace::ERestric
 {
     NET_Packet net_packet;
     object().u_EventGen(net_packet, GE_REMOVE_ALL_RESTRICTIONS, object().ID());
-    net_packet.w(&restrictor_type, sizeof(restrictor_type));
+    net_packet.w_u32(static_cast<u32>(restrictor_type));
     Level().Send(net_packet, net_flags(TRUE, TRUE));
 }
 

@@ -76,6 +76,8 @@ BOOL IGame_Level::Load(u32 dwNum)
     // Header
     hdrLEVEL H;
     fs.r_chunk_safe(fsL_HEADER, &H, sizeof(H));
+    H.XRLC_version = xr_le16(H.XRLC_version);
+    H.XRLC_quality = xr_le16(H.XRLC_quality);
     R_ASSERT(XRCL_PRODUCTION_VERSION == H.XRLC_version, "Incompatible level version.");
 
     // CForms

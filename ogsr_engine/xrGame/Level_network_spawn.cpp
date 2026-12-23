@@ -691,8 +691,8 @@ void spawn_prefetch_list_dump()
 #include <string_view>
 #include <unordered_set>
 
-#ifdef __vita__
-int g_spawn_prefetch_mb = 0; // PS Vita: disable 48 MB background file cache (stalker_animation.omf alone is 30 MB)
+#if defined(__vita__) || defined(__PS3__)
+int g_spawn_prefetch_mb = 0; // PS Vita / PS3: disable 48 MB background file cache (stalker_animation.omf alone is 30 MB)
 #else
 int g_spawn_prefetch_mb = 48;
 #endif
@@ -965,8 +965,8 @@ void spawn_prefetch_shutdown()
 #include "stalker_animation_data_storage.h"
 #include "sv_anomaly.h"
 
-#ifdef __vita__
-int g_npc_prewarm = 0; // PS Vita: avoid holding 70 permanent prewarm models + distant monster OMFs (~18 MB RAM)
+#if defined(__vita__) || defined(__PS3__)
+int g_npc_prewarm = 0; // PS Vita / PS3: avoid holding 70 permanent prewarm models + distant monster OMFs (~18 MB RAM)
 #else
 int g_npc_prewarm = 1;
 #endif

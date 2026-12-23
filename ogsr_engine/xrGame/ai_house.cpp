@@ -710,8 +710,8 @@ void AIHouse::BakeStart()
         Msg("[ai_house] %u house(s) from the cache in %.1f ms", u32(s_houses.size()), timer.GetElapsed_ms_total());
         return;
     }
-#ifdef __vita__
-    // PS Vita: skip full-map 595K-vertex background raycast bake (would demand-load 40+ MB of CDB tiles);
+#if defined(__vita__) || defined(__PS3__)
+    // PS Vita / PS3: skip full-map 595K-vertex background raycast bake (would demand-load 40+ MB of CDB tiles);
     // AIHouse::Baked() stays false and combat falls back to lightweight live checks.
     return;
 #endif

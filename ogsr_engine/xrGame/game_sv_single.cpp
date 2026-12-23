@@ -257,8 +257,8 @@ void game_sv_Single::teleport_object(NET_Packet& net_packet, u16 id)
     u32 level_vertex_id;
     Fvector position;
 
-    net_packet.r(&game_vertex_id, sizeof(game_vertex_id));
-    net_packet.r(&level_vertex_id, sizeof(level_vertex_id));
+    net_packet.r_u16(game_vertex_id);
+    net_packet.r_u32(level_vertex_id);
     net_packet.r_vec3(position);
 
     alife().teleport_object(id, game_vertex_id, level_vertex_id, position);
@@ -270,10 +270,11 @@ void game_sv_Single::add_restriction(NET_Packet& packet, u16 id)
         return;
 
     ALife::_OBJECT_ID restriction_id;
-    packet.r(&restriction_id, sizeof(restriction_id));
+    packet.r_u16(restriction_id);
 
-    RestrictionSpace::ERestrictorTypes restriction_type;
-    packet.r(&restriction_type, sizeof(restriction_type));
+    u32 restriction_type_raw;
+    packet.r_u32(restriction_type_raw);
+    const auto restriction_type = static_cast<RestrictionSpace::ERestrictorTypes>(restriction_type_raw);
 
     alife().add_restriction(id, restriction_id, restriction_type);
 }
@@ -284,10 +285,11 @@ void game_sv_Single::remove_restriction(NET_Packet& packet, u16 id)
         return;
 
     ALife::_OBJECT_ID restriction_id;
-    packet.r(&restriction_id, sizeof(restriction_id));
+    packet.r_u16(restriction_id);
 
-    RestrictionSpace::ERestrictorTypes restriction_type;
-    packet.r(&restriction_type, sizeof(restriction_type));
+    u32 restriction_type_raw;
+    packet.r_u32(restriction_type_raw);
+    const auto restriction_type = static_cast<RestrictionSpace::ERestrictorTypes>(restriction_type_raw);
 
     alife().remove_restriction(id, restriction_id, restriction_type);
 }
@@ -297,8 +299,9 @@ void game_sv_Single::remove_all_restrictions(NET_Packet& packet, u16 id)
     if (!ai().get_alife())
         return;
 
-    RestrictionSpace::ERestrictorTypes restriction_type;
-    packet.r(&restriction_type, sizeof(restriction_type));
+    u32 restriction_type_raw;
+    packet.r_u32(restriction_type_raw);
+    const auto restriction_type = static_cast<RestrictionSpace::ERestrictorTypes>(restriction_type_raw);
 
     alife().remove_all_restrictions(id, restriction_type);
 }

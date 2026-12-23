@@ -644,15 +644,15 @@ void CSE_ALifeItemPDA::STATE_Read(NET_Packet& tNetPacket, u16 size)
 {
     inherited::STATE_Read(tNetPacket, size);
     if (m_wVersion > 58)
-        tNetPacket.r(&m_original_owner, sizeof(m_original_owner));
+        tNetPacket.r_u16(m_original_owner);
 
     if (m_wVersion > 89)
 
         if ((m_wVersion > 89) && (m_wVersion < 98))
         {
-            int tmp, tmp2;
-            tNetPacket.r(&tmp, sizeof(int));
-            tNetPacket.r(&tmp2, sizeof(int));
+            s32 tmp, tmp2;
+            tNetPacket.r_s32(tmp);
+            tNetPacket.r_s32(tmp2);
             m_info_portion = NULL;
             m_specific_character = NULL;
         }
@@ -666,7 +666,7 @@ void CSE_ALifeItemPDA::STATE_Read(NET_Packet& tNetPacket, u16 size)
 void CSE_ALifeItemPDA::STATE_Write(NET_Packet& tNetPacket)
 {
     inherited::STATE_Write(tNetPacket);
-    tNetPacket.w(&m_original_owner, sizeof(m_original_owner));
+    tNetPacket.w_u16(m_original_owner);
     tNetPacket.w_stringZ(m_specific_character);
     tNetPacket.w_stringZ(m_info_portion);
 }

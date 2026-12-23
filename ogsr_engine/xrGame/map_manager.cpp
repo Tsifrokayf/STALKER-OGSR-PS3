@@ -36,7 +36,7 @@ struct FindLocation
 
 void SLocationKey::save(IWriter& stream)
 {
-    stream.w(&object_id, sizeof(object_id));
+    stream.w_u16(object_id);
 
     stream.w_stringZ(spot_type);
     stream.w_u8(location->IsUserDefined() ? 1 : 0);
@@ -45,7 +45,7 @@ void SLocationKey::save(IWriter& stream)
 
 void SLocationKey::load(IReader& stream)
 {
-    stream.r(&object_id, sizeof(object_id));
+    object_id = stream.r_u16();
 
     stream.r_stringZ(spot_type);
 
@@ -86,7 +86,7 @@ void CMapLocationRegistry::save(IWriter& stream)
             if ((*i).location->Serializable())
                 ++size;
         }
-        stream.w(&(*I).first, sizeof((*I).first));
+        stream.w_u16((*I).first);
         stream.w_u32(size);
         i = (*I).second.begin();
         for (; i != e; ++i)

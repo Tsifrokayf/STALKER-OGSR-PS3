@@ -822,8 +822,8 @@ void change_level(GameGraph::_GRAPH_ID game_vertex_id, u32 level_vertex_id, Fvec
 {
     NET_Packet p;
     p.w_begin(M_CHANGE_LEVEL);
-    p.w(&game_vertex_id, sizeof(game_vertex_id));
-    p.w(&level_vertex_id, sizeof(level_vertex_id));
+    p.w_u16(game_vertex_id);
+    p.w_u32(level_vertex_id);
     p.w_vec3(pos);
     p.w_vec3(dir);
     Level().Send(p, net_flags(TRUE));

@@ -156,7 +156,7 @@ void CSE_Abstract::Spawn_Write(NET_Packet& tNetPacket, BOOL bLocal)
         tNetPacket.w(&*client_data.begin(), client_data_size);
     }
 
-    tNetPacket.w(&m_tSpawnID, sizeof(m_tSpawnID));
+    tNetPacket.w_u16(m_tSpawnID);
 
     // write specific data
     u32 position = tNetPacket.w_tell();
@@ -164,7 +164,8 @@ void CSE_Abstract::Spawn_Write(NET_Packet& tNetPacket, BOOL bLocal)
     STATE_Write(tNetPacket);
     u16 size = u16(tNetPacket.w_tell() - position);
     R_ASSERT3((m_tClassID == CLSID_SPECTATOR) || (size > sizeof(size)), "object isn't successfully saved, get your backup :(", name_replace());
-    tNetPacket.w_seek(position, &size, sizeof(u16));
+    const u16 size_le = xr_le16(size);
+    tNetPacket.w_seek(position, &size_le, sizeof(u16));
 }
 
 BOOL CSE_Abstract::Spawn_Read(NET_Packet& tNetPacket)
@@ -218,7 +219,7 @@ BOOL CSE_Abstract::Spawn_Read(NET_Packet& tNetPacket)
         }
     }
 
-    tNetPacket.r(&m_tSpawnID, sizeof(m_tSpawnID));
+    tNetPacket.r_u16(m_tSpawnID);
 
     u16 size;
     tNetPacket.r_u16(size); // size

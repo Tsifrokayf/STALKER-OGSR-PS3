@@ -21,18 +21,21 @@
 #include <dirent.h>  // opendir/readdir/closedir -- POSIX-аналог _findfirst/_findnext
 #include <fnmatch.h> // shell-style glob для _findfirst/_findnext (см. ниже про "*.*")
 #include <sys/stat.h>
-#if defined(__SWITCH__) || defined(__vita__)
-#include "xr_platform_nx_mman.h" // Horizon/Vita: no <sys/mman.h>; mmap emulated by a copy
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
+#include "xr_platform_nx_mman.h" // Horizon/Vita/PS3: no <sys/mman.h>; mmap emulated by a copy
 #else
 #include <sys/mman.h> // mmap/munmap -- POSIX-аналог MapViewOfFile/UnmapViewOfFile
 #endif
 #include <fcntl.h>    // open/O_RDONLY -- POSIX-аналог CreateFile
 #include <cctype>     // tolower -- _strlwr
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
 #include "xr_platform_nx_compat.h" // newlib gaps: ctype macros (_P/_X/_N...), gettid, thread names
 #endif
 #ifdef __vita__
 extern "C" void xr_vita_get_mem_info(uint64_t* total_ram, uint64_t* free_ram, uint64_t* free_cdram);
+#endif
+#ifdef __PS3__
+extern "C" void xr_ps3_get_mem_info(uint64_t* total_ram, uint64_t* free_ram, uint64_t* free_vram);
 #endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -147,6 +150,17 @@ struct xr_ppath
                 p += 2;
             else if (p[0] == '/' || p[0] == '\\')
                 p += 1;
+        }
+#elif defined(__PS3__)
+        // PS3 LV2 has no process working directory for relative paths: route relative paths to /dev_hdd0/stalker_ogsr/.
+        if (p && p[0] && p[0] != '/' && p[0] != '\\')
+        {
+            static constexpr const char kBase[] = "/dev_hdd0/stalker_ogsr/";
+            const size_t blen = sizeof(kBase) - 1;
+            memcpy(s, kBase, blen);
+            out = blen;
+            if (p[0] == '.' && (p[1] == '/' || p[1] == '\\'))
+                p += 2;
         }
 #endif
         for (size_t i = 0; p && p[i] && out < sizeof(s) - 1; ++i)
@@ -367,8 +381,8 @@ inline void Sleep(DWORD ms) { usleep(ms * 1000); }
 // FramesToCapture addresses -- glibc's backtrace() already includes its own
 // call frame as entry 0, so that one extra skip accounts for it.
 #define _ReturnAddress() __builtin_return_address(0)
-#if defined(__SWITCH__) || defined(__vita__)
-#include "xr_platform_nx_backtrace.h" // Horizon/Vita: no backtrace(); capture yields no frames
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
+#include "xr_platform_nx_backtrace.h" // Horizon/Vita/PS3: no backtrace(); capture yields no frames
 #elif defined(__ANDROID__)
 #include "xr_platform_android_backtrace.h" // bionic has backtrace() only from API 33
 #else
@@ -522,6 +536,14 @@ inline DWORD GetModuleFileNameA(HMODULE, char* buf, DWORD size)
         return (DWORD)strlen(buf);
     }
     return 0;
+#elif defined(__PS3__)
+    if (buf && size)
+    {
+        strncpy(buf, "/dev_hdd0/stalker_ogsr\\bin\\xr_3da", size - 1);
+        buf[size - 1] = 0;
+        return (DWORD)strlen(buf);
+    }
+    return 0;
 #else
     if (buf && size) buf[0] = 0;
     return 0;
@@ -596,15 +618,15 @@ union ULARGE_INTEGER
     struct { DWORD LowPart; DWORD HighPart; };
     uint64_t QuadPart;
 };
-#ifndef __vita__
+#if !defined(__vita__) && !defined(__PS3__)
 #include <sys/statvfs.h>
 #endif
 inline BOOL GetDiskFreeSpaceEx(const char* path, ULARGE_INTEGER*, ULARGE_INTEGER* totalBytes, ULARGE_INTEGER* freeBytes)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     (void)path;
-    if (totalBytes) totalBytes->QuadPart = 4ull * 1024ull * 1024ull * 1024ull;
-    if (freeBytes) freeBytes->QuadPart = 1024ull * 1024ull * 1024ull;
+    if (totalBytes) totalBytes->QuadPart = 40ull * 1024ull * 1024ull * 1024ull;
+    if (freeBytes) freeBytes->QuadPart = 8ull * 1024ull * 1024ull * 1024ull;
     return TRUE;
 #else
     struct statvfs st{};
@@ -631,8 +653,8 @@ inline BOOL GetDiskFreeSpaceEx(const char* path, ULARGE_INTEGER*, ULARGE_INTEGER
 // дебаггер) -- Linux-specific аналог WinAPI IsDebuggerPresent().
 inline BOOL IsDebuggerPresent()
 {
-#if defined(__SWITCH__) || defined(__APPLE__) || defined(__vita__)
-    // Horizon, Darwin, and PS Vita have no /proc: avoid failing fopen() on every log line.
+#if defined(__SWITCH__) || defined(__APPLE__) || defined(__vita__) || defined(__PS3__)
+    // Horizon, Darwin, PS Vita, and PS3 have no /proc: avoid failing fopen() on every log line.
     return FALSE;
 #else
     FILE* f = fopen("/proc/self/status", "r");
@@ -902,6 +924,13 @@ inline BOOL GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS* pc, DWORD)
     pc->WorkingSetSize = static_cast<size_t>(used);
     pc->PagefileUsage = static_cast<size_t>(used);
     return TRUE;
+#elif defined(__PS3__)
+    uint64_t totalRam = 0, freeRam = 0, freeVram = 0;
+    xr_ps3_get_mem_info(&totalRam, &freeRam, &freeVram);
+    const uint64_t used = totalRam > freeRam ? (totalRam - freeRam) : 0;
+    pc->WorkingSetSize = static_cast<size_t>(used);
+    pc->PagefileUsage = static_cast<size_t>(used);
+    return TRUE;
 #elif defined(__APPLE__)
     mach_task_basic_info_data_t info{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
@@ -959,6 +988,18 @@ inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX* ms)
     ms->ullAvailExtendedVirtual = freeCdram;
     ms->dwMemoryLoad = totalRam ? (DWORD)(((totalRam - freeRam) * 100ull) / totalRam) : 0;
     return TRUE;
+#elif defined(__PS3__)
+    uint64_t totalRam = 0, freeRam = 0, freeVram = 0;
+    xr_ps3_get_mem_info(&totalRam, &freeRam, &freeVram);
+    ms->ullTotalPhys = totalRam;
+    ms->ullAvailPhys = freeRam;
+    ms->ullTotalPageFile = totalRam;
+    ms->ullAvailPageFile = freeRam;
+    ms->ullTotalVirtual = totalRam;
+    ms->ullAvailVirtual = freeRam;
+    ms->ullAvailExtendedVirtual = freeVram;
+    ms->dwMemoryLoad = totalRam ? (DWORD)(((totalRam - freeRam) * 100ull) / totalRam) : 0;
+    return TRUE;
 #elif defined(__APPLE__)
     uint64_t totalMem = 0;
     size_t len = sizeof(totalMem);
@@ -1011,8 +1052,8 @@ inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX* ms)
 // tid!=0: the same TID_TO_CLOCKID construction glibc's own pthread_getcpuclockid
 // uses internally -- works for any thread in the CALLING process without
 // special permission, which is all this profiler ever queries.
-#if defined(__SWITCH__) || defined(__vita__)
-// Horizon / Vita have no CLOCK_THREAD_CPUTIME_ID / CLOCK_PROCESS_CPUTIME_ID. Reporting "not available" (FALSE, 0)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__PS3__)
+// Horizon / Vita / PS3 have no CLOCK_THREAD_CPUTIME_ID / CLOCK_PROCESS_CPUTIME_ID. Reporting "not available" (FALSE, 0)
 // is honest: the cpu_budget instrument prints zeros instead of wall time passed off as CPU time.
 inline BOOL QueryThreadCycleTime(HANDLE, ULONG64* out) { if (out) *out = 0; return FALSE; }
 inline BOOL QueryProcessCycleTime(HANDLE, ULONG64* out) { if (out) *out = 0; return FALSE; }
@@ -1265,7 +1306,7 @@ inline DWORD SetFilePointer(HANDLE h, long distance, void* /*distanceHigh, unuse
     int whence = SEEK_SET;
     if (method == FILE_CURRENT) whence = SEEK_CUR;
     else if (method == FILE_END) whence = SEEK_END;
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     std::lock_guard<std::mutex> lk(xr_nx_read_mutex());
 #endif
     const off_t r = lseek((int)(intptr_t)h, (off_t)distance, whence);
@@ -1274,7 +1315,7 @@ inline DWORD SetFilePointer(HANDLE h, long distance, void* /*distanceHigh, unuse
 
 inline BOOL ReadFile(HANDLE h, void* buf, DWORD toRead, DWORD* outRead, void* /*overlapped*/)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(__PS3__)
     std::lock_guard<std::mutex> lk(xr_nx_read_mutex());
 #endif
     const ssize_t n = read((int)(intptr_t)h, buf, toRead);
@@ -1324,6 +1365,14 @@ inline DWORD GetCurrentDirectory(DWORD size, char* buf)
         return (DWORD)strlen(buf);
     }
     return 0;
+#elif defined(__PS3__)
+    if (buf && size)
+    {
+        strncpy(buf, "/dev_hdd0/stalker_ogsr", size - 1);
+        buf[size - 1] = 0;
+        return (DWORD)strlen(buf);
+    }
+    return 0;
 #else
     if (!getcwd(buf, size)) { if (size) buf[0] = 0; return 0; }
     return (DWORD)strlen(buf);
@@ -1342,7 +1391,7 @@ inline int xr_unlink_posix(const char* p) { return unlink(xr_ppath(p)); }
 // are glibc's own 64-bit-explicit names for the same operation (used
 // instead of plain fseeko/ftello so this doesn't depend on _FILE_OFFSET_BITS
 // being set the same way project-wide).
-#if defined(__SWITCH__) || defined(__APPLE__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__APPLE__) || defined(__vita__) || defined(__PS3__)
 #define _fseeki64 fseeko // newlib/Darwin: no *o64 names
 #define _ftelli64 ftello
 #else
@@ -1398,6 +1447,12 @@ inline DWORD GetModuleFileName(void* /*hModule*/, char* buf, DWORD size)
     strncpy(buf, kExe, size - 1);
     buf[size - 1] = 0;
     return (DWORD)strlen(buf);
+#elif defined(__PS3__)
+    if (!buf || size == 0) return 0;
+    static constexpr const char kExe[] = "/dev_hdd0/stalker_ogsr/EBOOT.BIN";
+    strncpy(buf, kExe, size - 1);
+    buf[size - 1] = 0;
+    return (DWORD)strlen(buf);
 #elif defined(__APPLE__)
     if (!buf || size == 0) return 0;
     uint32_t sz = static_cast<uint32_t>(size);
@@ -1417,8 +1472,12 @@ inline DWORD GetModuleFileName(void* /*hModule*/, char* buf, DWORD size)
 
 inline DWORD GetUserName(char* buf, DWORD* size)
 {
+#ifdef __PS3__
+    const char* name = "ps3";
+#else
     const char* name = getlogin();
     if (!name) name = "user";
+#endif
     const size_t len = strlen(name);
     if (*size <= len) { *size = (DWORD)len + 1; return FALSE; }
     strcpy(buf, name);
@@ -1428,10 +1487,19 @@ inline DWORD GetUserName(char* buf, DWORD* size)
 
 inline DWORD GetComputerName(char* buf, DWORD* size)
 {
+#ifdef __PS3__
+    const char* host = "PS3";
+    const size_t len = strlen(host);
+    if (*size <= len) { *size = (DWORD)len + 1; return FALSE; }
+    strcpy(buf, host);
+    *size = (DWORD)len;
+    return TRUE;
+#else
     if (gethostname(buf, *size) != 0) return FALSE;
     buf[*size - 1] = 0;
     *size = (DWORD)strlen(buf);
     return TRUE;
+#endif
 }
 
 // POSIX-путь без буквы диска: drive всегда пуст, dir -- всё до последнего
@@ -1580,7 +1648,14 @@ inline errno_t localtime_s(tm* out, const time_t* t) { return localtime_r(t, out
 
 // __debugbreak (intrin.h) -- the script-exported "__debugbreak" stops a debugger right there.
 #include <csignal>
-inline void __debugbreak() { raise(SIGTRAP); }
+inline void __debugbreak()
+{
+#ifdef SIGTRAP
+    raise(SIGTRAP);
+#else
+    abort();
+#endif
+}
 
 // GetSystemMetrics (winuser.h) -- only UICursor asks for SM_CXSCREEN/SM_CYSCREEN, to choose
 // between the OS cursor and relative deltas; 0 selects the delta path, which is also the only
@@ -1663,13 +1738,13 @@ inline int GetLocaleInfoA(LCID, LCTYPE type, char* out, int cap)
 
 // ShellExecuteA(…, "open", url, …) (shellapi.h) -- the start screen's web links. xdg-open is the
 // desktop-neutral "open with the default handler"; spawned detached, no shell in between.
-#if !defined(XR_PLATFORM_IOS) && !defined(__vita__)
+#if !defined(XR_PLATFORM_IOS) && !defined(__vita__) && !defined(__PS3__)
 #include <spawn.h>
 extern char** environ;
 #endif
 inline HINSTANCE ShellExecuteA(HWND, const char*, const char* file, const char*, const char*, int)
 {
-#if defined(XR_PLATFORM_IOS) || defined(__vita__)
+#if defined(XR_PLATFORM_IOS) || defined(__vita__) || defined(__PS3__)
     (void)file;
     return reinterpret_cast<HINSTANCE>(2);
 #else

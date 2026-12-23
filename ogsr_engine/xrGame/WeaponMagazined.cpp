@@ -1868,7 +1868,8 @@ bool CWeaponMagazined::ScopeRespawn(PIItem pIItem)
             P.w_u16(0);
             sobj1->STATE_Write(P);
             u16 size = u16(P.w_tell() - position);
-            P.w_seek(position, &size, sizeof(u16));
+            const u16 size_le = xr_le16(size);
+            P.w_seek(position, &size_le, sizeof(u16));
             u16 id;
             P.r_begin(id);
             P.r_u16(size);

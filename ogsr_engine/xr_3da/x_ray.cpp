@@ -351,16 +351,16 @@ void Startup()
     // Main cycle
     Memory.mem_usage();
 
-#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__)
-    // Horizon / Android / PS Vita have no WM_ACTIVATE: nothing ever calls OnWM_Activate, so b_is_Active stays FALSE and
+#if defined(__SWITCH__) || defined(__ANDROID__) || defined(__vita__) || defined(__PS3__)
+    // Horizon / Android / PS Vita / PS3 have no WM_ACTIVATE: nothing ever calls OnWM_Activate, so b_is_Active stays FALSE and
     // on_idle() skips ALL rendering and Sleep(1)s instead -- a live swapchain, black screen!
     Device.b_is_Active = TRUE;
 #endif
 
     Device.Run();
 
-#ifdef __vita__
-    Msg("[vita] quit requested -> exiting process");
+#if defined(__vita__) || defined(__PS3__)
+    Msg("[console] quit requested -> exiting process");
     LogFlushNow();
     fflush(stderr);
     _exit(0);
@@ -579,7 +579,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance, HINSTANCE hPrevInstance, char* lp
     // Heap-corruption hunt: mimalloc is built with MI_GUARDED (1/4000 allocations
     // get a trailing guard page — an overrun AVs at the corrupting WRITE, not at
     // some later allocation). -mi_guard N tightens sampling to 1/N (default 32).
-#if !defined(__SWITCH__) && !defined(__vita__) // no mimalloc on Horizon / PS Vita (see xrCore/xrMemory.cpp)
+#if !defined(__SWITCH__) && !defined(__vita__) && !defined(__PS3__) // no mimalloc on Horizon / PS Vita / PS3 (see xrCore/xrMemory.cpp)
     if (const char* mg = strstr(lpCmdLine, "-mi_guard"))
     {
         int rate = atoi(mg + sizeof("-mi_guard") - 1);
@@ -738,6 +738,11 @@ static void xr_ios_sync_bundle_overlay(const char* dstRoot)
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
 extern "C" void xr_vita_show_missing_data_screen();
+#elif defined(__PS3__)
+#include <sys/stat.h>
+#include <lv2/process.h>
+#include <sysmodule/sysmodule.h>
+extern "C" void xr_ps3_show_missing_data_screen();
 #endif
 int main(int argc, char** argv)
 {
@@ -863,6 +868,50 @@ int main(int argc, char** argv)
         {
             xr_vita_show_missing_data_screen();
             sceKernelExitProcess(0);
+            return 0;
+        }
+    }
+#elif defined(__PS3__)
+    {
+        sysModuleLoad(SYSMODULE_FS);
+        mkdir("/dev_hdd0/stalker_ogsr", 0777);
+        mkdir("/dev_hdd0/stalker_ogsr/_appdata_", 0777);
+        mkdir("/dev_hdd0/stalker_ogsr/_appdata_/logs", 0777);
+
+        freopen("/dev_hdd0/stalker_ogsr/stderr.log", "w", stderr);
+        freopen("/dev_hdd0/stalker_ogsr/stdout.log", "w", stdout);
+        setvbuf(stderr, nullptr, _IONBF, 0);
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+
+        // Copy default fsgame.ltx from PKG USRDIR if missing
+        if (access("/dev_hdd0/stalker_ogsr/fsgame.ltx", F_OK) != 0 &&
+            access("/dev_hdd0/game/STLK00003/USRDIR/fsgame.ltx", F_OK) == 0)
+        {
+            if (FILE* src = fopen("/dev_hdd0/game/STLK00003/USRDIR/fsgame.ltx", "rb"))
+            {
+                if (FILE* dst = fopen("/dev_hdd0/stalker_ogsr/fsgame.ltx", "wb"))
+                {
+                    char buf[4096];
+                    size_t n;
+                    while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
+                        fwrite(buf, 1, n, dst);
+                    fclose(dst);
+                }
+                fclose(src);
+            }
+        }
+
+        const bool hasGameData =
+            (access("/dev_hdd0/stalker_ogsr/gamedata.db0", F_OK) == 0) ||
+            (access("/dev_hdd0/stalker_ogsr/gamedata/config/system.ltx", F_OK) == 0);
+        fprintf(stderr, "[ogsr/ps3] main: /dev_hdd0/stalker_ogsr fsgame=%s data=%s\n",
+                access("/dev_hdd0/stalker_ogsr/fsgame.ltx", F_OK) == 0 ? "OK" : "MISSING",
+                hasGameData ? "OK" : "MISSING");
+
+        if (!hasGameData)
+        {
+            xr_ps3_show_missing_data_screen();
+            sysProcessExit(0);
             return 0;
         }
     }
@@ -1099,6 +1148,10 @@ int main(int argc, char** argv)
 #elif defined(__vita__)
     const int rc = WinMain(nullptr, nullptr, cmd + args_at, 0);
     sceKernelExitProcess(rc);
+    return rc;
+#elif defined(__PS3__)
+    const int rc = WinMain(nullptr, nullptr, cmd + args_at, 0);
+    sysProcessExit(rc);
     return rc;
 #else
     return WinMain(nullptr, nullptr, cmd + args_at, 0);
@@ -1390,7 +1443,7 @@ void Ed_RenderFrame()
 // XR_ONLINE_SERVER never calls any Ed_* function below (no viewport, no editor
 // host) — guarded out rather than stubbed, since the VKEditor::/VK::ImGuiVK::
 // symbols they call belong to xrRenderVulkan, which this target doesn't link.
-#if !defined(XR_ONLINE_SERVER) && !defined(__vita__)
+#if !defined(XR_ONLINE_SERVER) && !defined(__vita__) && !defined(__PS3__)
 namespace VKEditor
 {
 void HostSetCamera(const Fvector& pos, const Fvector& dir, const Fvector& up, float fov_deg, float zn, float zf);

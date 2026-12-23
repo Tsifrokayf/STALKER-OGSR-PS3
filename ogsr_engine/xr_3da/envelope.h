@@ -98,6 +98,9 @@ struct st_Key
         continuity = F.r_float();
         bias = F.r_float();
         F.r(&param, sizeof(float) * 4);
+#if XR_BIG_ENDIAN
+        for (int pi = 0; pi < 4; ++pi) param[pi] = xr_lef32(param[pi]);
+#endif
     }
 
     IC void Load_2(IReader& F)

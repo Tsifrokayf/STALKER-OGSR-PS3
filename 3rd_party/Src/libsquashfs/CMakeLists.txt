@@ -17,7 +17,7 @@ add_library(squashfs STATIC
     ${S}/sqfs/src/dir_reader.c ${S}/sqfs/src/dir_writer.c ${S}/sqfs/src/frag_table.c
     ${S}/sqfs/src/id_table.c ${S}/sqfs/src/inode.c
     ${S}/sqfs/src/io/dir_hl.c ${S}/sqfs/src/io/dir_rec.c
-    ${S}/sqfs/src/io/dir_unix.c   # vcxproj: dir_win32.c
+    $<$<NOT:$<BOOL:${OGSR_PS3}>>:${S}/sqfs/src/io/dir_unix.c>   # vcxproj: dir_win32.c
     ${S}/sqfs/src/io/file.c ${S}/sqfs/src/io/istream.c ${S}/sqfs/src/io/ostream.c
     ${S}/sqfs/src/io/stream_api.c
     ${S}/sqfs/src/io/unix.c       # vcxproj: win32.c
@@ -40,6 +40,8 @@ target_include_directories(squashfs PRIVATE
 if(OGSR_SWITCH OR OGSR_VITA)
     # newlib (Switch/Vita): <sys/endian.h> only; forward glibc's <endian.h> to it.
     target_include_directories(squashfs PRIVATE ${OGSR_ENGINE_DIR}/cmake/nx_compat)
+elseif(OGSR_PS3)
+    target_include_directories(squashfs PRIVATE ${OGSR_ENGINE_DIR}/cmake/ps3_compat/squashfs_inc)
 endif()
 target_compile_definitions(squashfs PUBLIC SQFS_STATIC)
 target_compile_definitions(squashfs PRIVATE NDEBUG WITH_LZ4 WITH_ZSTD _GNU_SOURCE)

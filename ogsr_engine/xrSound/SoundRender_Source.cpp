@@ -52,7 +52,7 @@ void CSoundRender_Source::i_decompress(OggVorbis_File* ovf, char* _dest, u32 siz
     // Read loop
     while (TotalRet < static_cast<long>(size))
     {
-        const auto ret = ov_read(ovf, _dest + TotalRet, size - TotalRet, 0, 2, 1, nullptr);
+        const auto ret = ov_read(ovf, _dest + TotalRet, size - TotalRet, XR_BIG_ENDIAN, 2, 1, nullptr);
         if (ret <= 0 && !ov_can_continue_read(ret))
             break;
         TotalRet += ret;

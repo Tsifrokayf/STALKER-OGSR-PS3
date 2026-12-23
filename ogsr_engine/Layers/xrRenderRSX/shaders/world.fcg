@@ -1,0 +1,27 @@
+// PlayStation 3 RSX 3D World Fragment Program (zero uniforms -> pipelined 60 FPS)
+// Author: Tsifrokayf | Thanks: babasha, lesad710, OGSR Engine Team
+
+void main(
+    float4 uv0  : TEXCOORD0,
+    float4 uv1  : TEXCOORD1,
+    float4 fogc : TEXCOORD2,
+    float4 col  : COLOR0,
+    uniform sampler2D tex0 : TEXUNIT0,
+    uniform sampler2D tex1 : TEXUNIT1,
+    out float4 oCol : COLOR
+)
+{
+    float4 diff = tex2D(tex0, uv0.xy);
+    float3 t1   = tex2D(tex1, uv1.xy).rgb;
+
+    float3 mod = float3(1.0, 1.0, 1.0);
+    // Lightmap mode (uv0.z = 1): baked X-Ray lightmap * 2
+    mod = lerp(mod, t1 * 2.0, uv0.z);
+    // Terrain micro-detail mode (uv0.w = 1): tiled detail_grnd_grass
+    float3 det = lerp(float3(1.0, 1.0, 1.0), t1 * 2.0, uv1.z);
+    mod = lerp(mod, det, uv0.w);
+
+    float3 rgb = diff.rgb * col.rgb * mod;
+    rgb = lerp(rgb, fogc.rgb, uv1.w);
+    oCol = float4(rgb, diff.a * col.a);
+}

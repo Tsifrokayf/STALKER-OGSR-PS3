@@ -530,7 +530,10 @@ void game_sv_GameState::OnEvent(NET_Packet& tNetPacket, u16 type, u32 time, Clie
                     out_power *= g_sv_npc_damage_scale;
 
                 if (!fsimilar(out_power, h_power))
-                    tNetPacket.w_seek(power_at, &out_power, sizeof(out_power));
+                {
+                    const float out_power_le = xr_lef32(out_power);
+                    tNetPacket.w_seek(power_at, &out_power_le, sizeof(out_power_le));
+                }
             }
 
             tNetPacket.r_seek(saved);

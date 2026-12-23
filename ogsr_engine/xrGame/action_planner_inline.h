@@ -251,8 +251,8 @@ IC void CPlanner::save(NET_Packet& packet)
         CConditionStorage::const_iterator E = m_storage.m_storage.end();
         for (; I != E; ++I)
         {
-            packet.w(&(*I).m_condition, sizeof((*I).m_condition));
-            packet.w(&(*I).m_value, sizeof((*I).m_value));
+            packet.w_u32((*I).m_condition);
+            packet.w_u8((*I).m_value ? 1 : 0);
         }
     }
 }
@@ -280,8 +280,8 @@ IC void CPlanner::load(IReader& packet)
         GraphEngineSpace::_solver_value_type value;
         for (u32 i = 0; i < count; ++i)
         {
-            packet.r(&condition, sizeof(condition));
-            packet.r(&value, sizeof(value));
+            condition = packet.r_u32();
+            value = (packet.r_u8() != 0);
             m_storage.set_property(condition, value);
         }
     }

@@ -666,6 +666,8 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR fs_name)
         {
 #ifdef __vita__
             append_path(fsgame::fs_root, "ux0:data/stalker_ogsr\\", nullptr, FALSE);
+#elif defined(__PS3__)
+            append_path(fsgame::fs_root, "/dev_hdd0/stalker_ogsr\\", nullptr, FALSE);
 #else
             append_path(fsgame::fs_root, "", nullptr, FALSE);
 #endif
